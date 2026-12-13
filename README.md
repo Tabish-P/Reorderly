@@ -2,7 +2,7 @@
 
 **Work in progress.** Milestone v0.1 — Foundations & Real Data — is underway.
 
-I measured whether ML forecasting beats naive baselines on real retail data, and shipped the result as a deployed decision-support tool with an evaluated LLM assistant.
+Reorderly measures whether ML forecasting beats naive baselines on real retail data, and ships the result as a deployed decision-support tool with an evaluated LLM assistant.
 
 Reorderly is a public applied AI project by [Tabish](https://github.com/Tabish-P). It will forecast demand, flag unusual sales, and offer a read-only LLM reorder assistant for small retailers.
 

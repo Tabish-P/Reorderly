@@ -1,0 +1,52 @@
+[project]
+name = "reorderly"
+version = "0.1.0"
+description = "Demand forecasting, anomaly detection, and a read-only reorder assistant for small retailers."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Tabish" },
+]
+requires-python = ">=3.12"
+keywords = ["retail", "demand-forecasting", "reorder"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Tabish-P/Reorderly"
+Repository = "https://github.com/Tabish-P/Reorderly"
+Issues = "https://github.com/Tabish-P/Reorderly/issues"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.14",
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_configs = true
+mypy_path = "src"
+packages = ["reorderly"]

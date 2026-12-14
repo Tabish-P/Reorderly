@@ -1,5 +1,7 @@
 # Reorderly
 
+[![CI](https://github.com/Tabish-P/Reorderly/actions/workflows/ci.yml/badge.svg)](https://github.com/Tabish-P/Reorderly/actions/workflows/ci.yml)
+
 **Work in progress.** Milestone v0.1 — Foundations & Real Data — is underway.
 
 Reorderly measures whether ML forecasting beats naive baselines on real retail data, and ships the result as a deployed decision-support tool with an evaluated LLM assistant.
@@ -39,12 +41,18 @@ uv sync
 uv run pytest
 ```
 
-Lint and type-check:
+## Development
+
+CI runs these checks. Locally:
 
 ```bash
-uv run ruff check
-uv run mypy src
+uv sync --locked
+make lint
+make typecheck
+make test
 ```
+
+`make lint` runs `uv run ruff check .` and `uv run ruff format --check .`. `make typecheck` runs `uv run mypy`. `make test` runs `uv run pytest`.
 
 ## Dataset
 

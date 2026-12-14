@@ -1,6 +1,6 @@
 # ADR-001: Use UCI Online Retail II as the v1 dataset
 
-- **Status:** Proposed (awaiting Tabish's sign-off)
+- **Status:** Accepted (2026-12-13)
 - **Date:** 2026-12-12
 - **Deciders:** Tabish
 

@@ -1,12 +1,10 @@
 # Reorderly v1 — Milestones and Ticket Backlog
 
-*Draft for review. Nothing here has been created on GitHub. Issues get opened only after Tabish's go-ahead.*
-
 Ticket numbers in this document are roadmap IDs and do not always match GitHub issue numbers. Track progress in [GitHub issues](https://github.com/Tabish-P/Reorderly/issues).
 
-**Cadence:** 4 weeks, 16 tickets, one weekly milestone. Proposed start Monday 2026-12-14. Each ticket = one branch = one small PR with green CI.
+**Cadence:** 4 weeks, 16 tickets, one weekly milestone. Start Monday 2026-12-14. Each ticket = one branch = one small PR with green CI.
 
-**Labels to create:** `roadmap`, `chore`, `docs`, `data`, `backend`, `ml`, `llm`, `frontend`, `ops`, `decision`, plus milestone labels `v0.1`, `v0.2`, `v0.3`, `v1.0`.
+**Labels:** `roadmap`, `chore`, `docs`, `data`, `backend`, `ml`, `llm`, `frontend`, `ops`, `decision`, plus milestone labels `v0.1`, `v0.2`, `v0.3`, `v1.0`.
 
 | Milestone | Week | Tickets | Release goal |
 | --- | --- | --- | --- |

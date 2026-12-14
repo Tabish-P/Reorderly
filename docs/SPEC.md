@@ -1,6 +1,6 @@
 # Reorderly — v1 Product Spec
 
-*Status: draft for review · Owner: Tabish · Target: 4-week MVP (Mon 2026-12-14 → mid-January 2027)*
+*Status: approved · Owner: Tabish · Target: 4-week MVP (Mon 2026-12-14 → mid-January 2027)*
 
 ## Thesis
 

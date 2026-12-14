@@ -4,7 +4,7 @@ This folder records significant technical and product decisions for Reorderly.
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [ADR-001](ADR-001-dataset.md) | Use UCI Online Retail II as the v1 dataset | Proposed |
+| [ADR-001](ADR-001-dataset.md) | Use UCI Online Retail II as the v1 dataset | Accepted |
 
 ## Format
 

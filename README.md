@@ -30,6 +30,12 @@ Planned. Issues will be filed under the [v0.3](https://github.com/Tabish-P/Reord
 
 Planned. Issues will be filed under the [v1.0](https://github.com/Tabish-P/Reorderly/issues?q=label%3Av1.0) label.
 
+## Docs
+
+- [Product spec](docs/SPEC.md)
+- [Milestones and ticket backlog](docs/MILESTONES.md)
+- [Architecture decision records](docs/adr/README.md)
+
 ## Quick start
 
 Install [uv](https://docs.astral.sh/uv/) and Python 3.12, then:

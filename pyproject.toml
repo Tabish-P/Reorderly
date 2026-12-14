@@ -15,7 +15,10 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Typing :: Typed",
 ]
-dependencies = []
+dependencies = [
+    "openpyxl>=3.1",
+    "pandas>=2.2",
+]
 
 [project.urls]
 Homepage = "https://github.com/Tabish-P/Reorderly"
@@ -25,8 +28,10 @@ Issues = "https://github.com/Tabish-P/Reorderly/issues"
 [dependency-groups]
 dev = [
     "mypy>=1.14",
+    "pandas-stubs>=2.2",
     "pytest>=8.3",
     "ruff>=0.8",
+    "types-openpyxl>=3.1",
 ]
 
 [build-system]

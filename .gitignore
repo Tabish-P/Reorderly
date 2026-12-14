@@ -1,5 +1,5 @@
 # Local data and databases
-data/
+/data/
 *.db
 *.db-*
 *.sqlite*

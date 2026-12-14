@@ -1,4 +1,4 @@
-.PHONY: lint typecheck test
+.PHONY: lint typecheck test data
 
 lint:
 	uv run ruff check .
@@ -9,3 +9,6 @@ typecheck:
 
 test:
 	uv run pytest
+
+data:
+	uv run python -m reorderly.data

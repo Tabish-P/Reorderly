@@ -251,6 +251,56 @@ def _iter_sheet_rows(
         )
 
 
+def populate_raw_lines(
+    conn: sqlite3.Connection,
+    xlsx_path: Path,
+    config: DatasetConfig = DEFAULT_DATASET_CONFIG,
+) -> tuple[SheetLoadStats, ...]:
+    """Validate workbook sheets/headers and load all raw rows into `conn`."""
+    if not xlsx_path.exists():
+        raise FileNotFoundError(f"Raw Excel workbook not found: {xlsx_path}")
+
+    workbook = openpyxl.load_workbook(
+        filename=xlsx_path,
+        read_only=True,
+        data_only=True,
+    )
+    with contextlib.closing(workbook):
+        missing_sheets = [
+            name for name in config.sheet_names if name not in workbook.sheetnames
+        ]
+        if missing_sheets:
+            raise SchemaError(
+                f"Workbook {xlsx_path} is missing expected sheets "
+                f"{missing_sheets}; found: {workbook.sheetnames}"
+            )
+
+        conn.execute("DROP TABLE IF EXISTS raw_lines")
+        conn.execute(CREATE_RAW_LINES_SQL)
+
+        sheet_stats: list[SheetLoadStats] = []
+        for sheet_name in config.sheet_names:
+            count = 0
+            batch: list[RawRowTuple] = []
+            for row_tuple in _iter_sheet_rows(
+                workbook=workbook,
+                sheet_name=sheet_name,
+                expected_columns=config.expected_columns,
+            ):
+                batch.append(row_tuple)
+                if len(batch) >= BATCH_SIZE:
+                    conn.executemany(INSERT_RAW_LINE_SQL, batch)
+                    count += len(batch)
+                    batch.clear()
+            if batch:
+                conn.executemany(INSERT_RAW_LINE_SQL, batch)
+                count += len(batch)
+                batch.clear()
+            sheet_stats.append(SheetLoadStats(sheet_name=sheet_name, row_count=count))
+
+    return tuple(sheet_stats)
+
+
 def load_raw_to_sqlite(
     xlsx_path: Path,
     config: DatasetConfig = DEFAULT_DATASET_CONFIG,
@@ -275,51 +325,15 @@ def load_raw_to_sqlite(
         ) as db_handle:
             tmp_db = Path(db_handle.name)
 
-        workbook = openpyxl.load_workbook(
-            filename=xlsx_path,
-            read_only=True,
-            data_only=True,
-        )
-        with contextlib.closing(workbook):
-            missing_sheets = [
-                name for name in config.sheet_names if name not in workbook.sheetnames
-            ]
-            if missing_sheets:
-                raise SchemaError(
-                    f"Workbook {xlsx_path} is missing expected sheets "
-                    f"{missing_sheets}; found: {workbook.sheetnames}"
-                )
-
-            sheet_stats: list[SheetLoadStats] = []
-            with contextlib.closing(sqlite3.connect(tmp_db)) as conn, conn:
-                conn.execute(CREATE_RAW_LINES_SQL)
-                for sheet_name in config.sheet_names:
-                    count = 0
-                    batch: list[RawRowTuple] = []
-                    for row_tuple in _iter_sheet_rows(
-                        workbook=workbook,
-                        sheet_name=sheet_name,
-                        expected_columns=config.expected_columns,
-                    ):
-                        batch.append(row_tuple)
-                        if len(batch) >= BATCH_SIZE:
-                            conn.executemany(INSERT_RAW_LINE_SQL, batch)
-                            count += len(batch)
-                            batch.clear()
-                    if batch:
-                        conn.executemany(INSERT_RAW_LINE_SQL, batch)
-                        count += len(batch)
-                        batch.clear()
-                    sheet_stats.append(
-                        SheetLoadStats(sheet_name=sheet_name, row_count=count)
-                    )
+        with contextlib.closing(sqlite3.connect(tmp_db)) as conn, conn:
+            sheet_stats = populate_raw_lines(conn, xlsx_path, config)
 
         os.replace(tmp_db, config.db_path)
         tmp_db = None
 
         return RawLoadResult(
             db_path=config.db_path,
-            sheets=tuple(sheet_stats),
+            sheets=sheet_stats,
         )
     finally:
         if tmp_db is not None and tmp_db.exists():

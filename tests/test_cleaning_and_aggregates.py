@@ -165,6 +165,46 @@ def test_rule_excludes_c_cancellations_and_reports_units_separately() -> None:
     assert kept == [("500001", 10)]
 
 
+def test_returns_policy_net_keeps_sale_and_matching_return() -> None:
+    """Option b retains the return so summed demand is sale plus return."""
+    config = DatasetConfig(cleaning=CleaningConfig(returns_policy="net"))
+    rows = [
+        _row(
+            row_num=2,
+            invoice="500001",
+            stock_code="85048",
+            quantity=10,
+            invoice_date="2010-06-07 10:00:00",
+            price=2.5,
+        ),
+        _row(
+            row_num=3,
+            invoice="C500001",
+            stock_code="85048",
+            quantity=-4,
+            invoice_date="2010-06-07 11:30:00",
+            price=2.5,
+        ),
+    ]
+    with _make_raw_conn(rows) as conn:
+        summary = clean_raw_lines(conn, config)
+        kept = conn.execute(
+            "SELECT invoice, stock_code, quantity FROM sales_lines ORDER BY source_row"
+        ).fetchall()
+        build_aggregates(conn, config)
+        daily = conn.execute(
+            "SELECT sale_date, quantity FROM daily_sku_sales"
+        ).fetchall()
+
+    assert summary.returns_policy == "net"
+    assert _rule_removed(summary.rules, "c_cancellations") == 0
+    assert summary.quirks.c_cancellation_rows == 1
+    assert summary.quirks.c_cancellation_units == -4
+    assert kept == [("500001", "85048", 10), ("C500001", "85048", -4)]
+    assert summary.final_sales_units == 6
+    assert daily == [("2010-06-07", 6)]
+
+
 def test_rule_excludes_non_c_non_positive_quantities() -> None:
     rows = [
         _row(row_num=2, invoice="500001", quantity=8),

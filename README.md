@@ -60,6 +60,8 @@ make test
 
 `make lint` runs `uv run ruff check .` and `uv run ruff format --check .`. `make typecheck` runs `uv run mypy`. `make test` runs `uv run pytest`.
 
+`make data` downloads and verifies the UCI Online Retail II workbook, then builds `data/reorderly.db` and `data/data_quality_report.md` (the `data/` directory is git-ignored).
+
 ## Dataset
 
 Retail history comes from the UCI Online Retail II dataset:

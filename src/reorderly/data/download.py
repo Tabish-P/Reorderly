@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import shutil
 import tempfile
@@ -110,6 +111,13 @@ def _download_to_path(
     except TimeoutError as exc:
         raise DownloadError(
             f"Timed out after {timeout:.0f}s while downloading {url}"
+        ) from exc
+    except http.client.HTTPException as exc:
+        # IncompleteRead, RemoteDisconnected, and other mid-stream protocol
+        # failures. RemoteDisconnected is also an OSError, so this must come
+        # before the OSError handler.
+        raise DownloadError(
+            f"HTTP protocol error while downloading {url}: {exc}"
         ) from exc
     except OSError as exc:
         raise DownloadError(f"I/O error while downloading {url}: {exc}") from exc

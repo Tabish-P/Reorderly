@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 import io
 import sqlite3
 import urllib.error
@@ -234,6 +235,23 @@ def test_ensure_raw_dataset_reports_network_and_http_errors(tmp_path: Path) -> N
     assert list(config.raw_dir.iterdir()) == []
 
 
+def test_ensure_raw_dataset_wraps_http_protocol_errors(tmp_path: Path) -> None:
+    config, _, _ = _build_fixture_bundle(tmp_path)
+
+    incomplete = http.client.IncompleteRead(partial=b"partial", expected=64)
+    with pytest.raises(DownloadError, match="HTTP protocol error"):
+        ensure_raw_dataset(config, opener=_failing_opener(incomplete))
+
+    # RemoteDisconnected is an OSError as well as an HTTPException. It must
+    # surface as a protocol error, not as a generic I/O error.
+    remote_closed = http.client.RemoteDisconnected("remote end closed connection")
+    with pytest.raises(DownloadError, match="HTTP protocol error"):
+        ensure_raw_dataset(config, opener=_failing_opener(remote_closed))
+
+    assert not config.xlsx_path.exists()
+    assert list(config.raw_dir.iterdir()) == []
+
+
 def test_ensure_raw_dataset_rejects_bad_zip_and_missing_member(tmp_path: Path) -> None:
     config, _, _ = _build_fixture_bundle(tmp_path)
 
@@ -427,4 +445,38 @@ def test_cli_returns_nonzero_on_checksum_mismatch(
     assert exit_code == 1
     assert captured.out == ""
     assert "SHA-256 mismatch" in captured.err
+    assert not db_path.exists()
+
+
+def test_cli_returns_nonzero_on_os_and_sqlite_errors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_dir = tmp_path / "raw"
+    db_path = tmp_path / "out.db"
+    args = ["--raw-dir", str(raw_dir), "--db-path", str(db_path)]
+
+    def _raise_os(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("reorderly.data.cli.build_database", _raise_os)
+    exit_code = main(args)
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert captured.err == "Error: disk full\n"
+    assert "Traceback" not in captured.err
+    assert not db_path.exists()
+
+    def _raise_sqlite(*_args: object, **_kwargs: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("reorderly.data.cli.build_database", _raise_sqlite)
+    exit_code = main(args)
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert captured.err == "Error: database is locked\n"
+    assert "Traceback" not in captured.err
     assert not db_path.exists()

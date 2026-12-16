@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
@@ -57,7 +58,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         result = build_database(config)
-    except DataPipelineError as exc:
+    except (DataPipelineError, OSError, sqlite3.Error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

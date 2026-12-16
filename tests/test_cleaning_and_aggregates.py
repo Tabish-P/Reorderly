@@ -16,10 +16,14 @@ from reorderly.data import (
     DEFAULT_DATASET_CONFIG,
     CleaningConfig,
     DatasetConfig,
+    DownloadResult,
+    RawLoadResult,
+    SheetLoadStats,
     build_aggregates,
     build_database,
     clean_raw_lines,
     compute_sha256,
+    render_data_quality_report,
 )
 from reorderly.data.raw_loader import CREATE_RAW_LINES_SQL, INSERT_RAW_LINE_SQL
 
@@ -563,6 +567,8 @@ def test_build_database_is_idempotent_and_writes_complete_report(
     assert "`c_cancellations`" in report_text
     assert "Missing `Customer ID`" in report_text
     assert "## 6. Calendar & No-Transaction Days" in report_text
+    assert "Blank rows skipped" in report_text
+    assert "observed no-sales days" in report_text
 
     with sqlite3.connect(config.db_path) as conn:
         tables = {
@@ -591,3 +597,57 @@ def test_build_database_is_idempotent_and_writes_complete_report(
 
     assert second_weekly == first_weekly
     assert second.report_path.read_text(encoding="utf-8") == report_text
+
+
+def test_report_says_missing_descriptions_were_removed_by_other_rules() -> None:
+    """A missing description that fails another rule must not be labelled Kept."""
+    rows = [
+        _row(row_num=2, invoice="500001", description="MUG", quantity=3),
+        _row(row_num=3, invoice="500002", description=None, price=0.0, quantity=1),
+    ]
+    config = DatasetConfig(cleaning=CleaningConfig(known_closed_holidays=()))
+    with _make_raw_conn(rows) as conn:
+        cleaning = clean_raw_lines(conn, config)
+        aggregates = build_aggregates(conn, config)
+
+    assert cleaning.quirks.missing_description_rows == 1
+    assert cleaning.quirks.sales_missing_description_rows == 0
+
+    report = render_data_quality_report(
+        download=DownloadResult(
+            xlsx_path=Path("fixture.xlsx"),
+            sha256="ab" * 32,
+            downloaded=False,
+            size_bytes=128,
+        ),
+        raw_load=RawLoadResult(
+            db_path=Path("fixture.db"),
+            sheets=(
+                SheetLoadStats(
+                    sheet_name="Year 2009-2010",
+                    row_count=2,
+                    blank_rows_skipped=1,
+                ),
+            ),
+        ),
+        cleaning=cleaning,
+        aggregates=aggregates,
+        config=config,
+    )
+    description_lines = [
+        line for line in report.splitlines() if "Missing `Description`" in line
+    ]
+    assert description_lines == [
+        "| Missing `Description` | 1 (none remain in `sales_lines`) "
+        "| 50.00% | Removed by other rules — missing description is not a drop "
+        "rule; these rows were excluded by cancellations, non-product codes, "
+        "prices, duplicates, or another rule |"
+    ]
+    assert "**Kept**" not in description_lines[0]
+    assert "| `Year 2009-2010` | 2 | 1 |" in report
+    assert "observed no-sales days" in report
+    customer_lines = [
+        line for line in report.splitlines() if "Missing `Customer ID`" in line
+    ]
+    assert len(customer_lines) == 1
+    assert "**Kept**" in customer_lines[0]

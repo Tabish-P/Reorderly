@@ -19,6 +19,34 @@ def _pct(part: int, whole: int) -> str:
     return f"{(part / whole) * 100:.2f}%"
 
 
+def _missing_description_detail(*, missing: int, kept: int) -> tuple[str, str]:
+    """Count text and action for missing descriptions.
+
+    Missing description is not itself a drop rule. On this dataset every such
+    row is removed by another rule, so labelling the row "Kept" contradicts
+    the "(0 kept in sales_lines)" count.
+    """
+    if missing > 0 and kept == 0:
+        return (
+            f"{missing:,} (none remain in `sales_lines`)",
+            "Removed by other rules — missing description is not a drop rule; "
+            "these rows were excluded by cancellations, non-product codes, "
+            "prices, duplicates, or another rule",
+        )
+    if kept < missing:
+        return (
+            f"{missing:,} ({kept:,} kept in `sales_lines`)",
+            f"Not a drop rule — {kept:,} remain in `sales_lines`; "
+            "the rest were removed by other rules. "
+            "SKU grouping uses normalized `StockCode`",
+        )
+    return (
+        f"{missing:,} ({kept:,} kept in `sales_lines`)",
+        "**Kept** — missing description is not a drop rule; "
+        "SKU grouping uses normalized `StockCode`",
+    )
+
+
 def render_data_quality_report(
     *,
     download: DownloadResult,
@@ -31,6 +59,12 @@ def render_data_quality_report(
     cal = aggregates.calendar
     quirks = cleaning.quirks
     total_removed = sum(rule.rows_removed for rule in cleaning.rules)
+    missing_description_detail, missing_description_action = (
+        _missing_description_detail(
+            missing=quirks.missing_description_rows,
+            kept=quirks.sales_missing_description_rows,
+        )
+    )
 
     lines: list[str] = [
         "# Reorderly — Data Quality Report",
@@ -155,10 +189,9 @@ def render_data_quality_report(
             f"| {_pct(quirks.missing_customer_id_rows, cleaning.post_overlap_rows)} "
             "| **Kept** — SKU demand does not depend on customer ID; dropping ~23% "
             "of guest orders would severely under-forecast demand |",
-            f"| Missing `Description` | {quirks.missing_description_rows:,} "
-            f"({quirks.sales_missing_description_rows:,} kept in `sales_lines`) "
+            f"| Missing `Description` | {missing_description_detail} "
             f"| {_pct(quirks.missing_description_rows, cleaning.post_overlap_rows)} "
-            "| **Kept** — SKU grouping uses normalized `StockCode` |",
+            f"| {missing_description_action} |",
             "",
             "### Returns & Cancellations Policy",
             "",
@@ -169,9 +202,12 @@ def render_data_quality_report(
             "customer order demand (units needed on the shelf when orders arrive). "
             "Because returns lag original orders across weeks, netting cancellations "
             "creates artificial negative demand weeks and under-predicts shelf stock.",
-            "- **Known trade-off:** Rarely, a large order entered by mistake and "
-            "cancelled minutes later leaves a one-off positive spike in gross demand "
-            "(handled transparently by anomaly detection in Milestone v0.3).",
+            "- **Known trade-off:** A large order entered by mistake stays in gross "
+            "demand when its cancellation is excluded. Examples already in this "
+            "dataset: SKU 23843, 80,995 units, invoice 581483; SKU 23166, "
+            "74,215 units, invoice 541431. These spikes are a follow-up before "
+            "backtests (see docs/adr/ADR-002-returns-and-cleaning.md), not "
+            "something the series nets away.",
             "",
             "### Excluded Non-Product Stock Codes (Post-Overlap Breakdown)",
             "",
@@ -258,6 +294,10 @@ def render_data_quality_report(
             f"{', '.join(cal.open_saturdays) if cal.open_saturdays else 'None'}",
             "",
             "### Closed Holidays & Shutdowns (`closed_holiday`)",
+            "",
+            "The closed-holiday list in `config.py` was set from the observed "
+            "no-sales days, so a count of 0 unexplained gaps is partly by "
+            "construction.",
             "",
         ]
     )

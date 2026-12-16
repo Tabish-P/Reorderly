@@ -1,4 +1,12 @@
-"""Load raw UCI Online Retail II Excel sheets untouched into SQLite."""
+"""Load raw UCI Online Retail II Excel sheets untouched into SQLite.
+
+``customer_id`` (workbook column ``Customer ID``) and ``invoice_date``
+(workbook column ``InvoiceDate``) are stored as text. Customer IDs are
+normalized, so a numeric cell such as ``13085.0`` is stored as ``"13085"``.
+Invoice dates are stored as ISO 8601 text (for example
+``"2009-12-01 07:45:00"``). Downstream code should treat both columns as
+text, not as floats or datetime objects.
+"""
 
 from __future__ import annotations
 
@@ -68,12 +76,20 @@ class SchemaError(DataPipelineError):
     """Raised when the workbook is missing expected sheets, columns, or types."""
 
 
+@dataclass
+class _BlankSkipCount:
+    """Mutable tally of all-blank worksheet rows skipped while streaming."""
+
+    value: int = 0
+
+
 @dataclass(frozen=True)
 class SheetLoadStats:
-    """Row count loaded from a single Excel worksheet."""
+    """Rows loaded from one worksheet, plus all-blank rows that were skipped."""
 
     sheet_name: str
     row_count: int
+    blank_rows_skipped: int
 
 
 @dataclass(frozen=True)
@@ -87,6 +103,11 @@ class RawLoadResult:
     def total_rows(self) -> int:
         """Total raw rows loaded across all configured sheets."""
         return sum(sheet.row_count for sheet in self.sheets)
+
+    @property
+    def total_blank_rows_skipped(self) -> int:
+        """All-blank worksheet rows skipped across all configured sheets."""
+        return sum(sheet.blank_rows_skipped for sheet in self.sheets)
 
 
 def _as_identifier_text(value: Any) -> str | None:
@@ -196,6 +217,7 @@ def _iter_sheet_rows(
     workbook: openpyxl.Workbook,
     sheet_name: str,
     expected_columns: tuple[str, ...],
+    blank_skip_count: _BlankSkipCount,
 ) -> Iterator[RawRowTuple]:
     """Stream validated raw row tuples from one Excel worksheet."""
     worksheet = workbook[sheet_name]
@@ -218,6 +240,7 @@ def _iter_sheet_rows(
     # Excel rows are 1-indexed; row 1 is the header, so data begins at row 2.
     for row_num, raw_row in enumerate(rows_iter, start=2):
         if all(cell is None for cell in raw_row):
+            blank_skip_count.value += 1
             continue
 
         def cell(index: int, row: tuple[Any, ...] = raw_row) -> Any:
@@ -251,6 +274,64 @@ def _iter_sheet_rows(
         )
 
 
+def populate_raw_lines(
+    conn: sqlite3.Connection,
+    xlsx_path: Path,
+    config: DatasetConfig = DEFAULT_DATASET_CONFIG,
+) -> tuple[SheetLoadStats, ...]:
+    """Validate workbook sheets/headers and load all raw rows into `conn`."""
+    if not xlsx_path.exists():
+        raise FileNotFoundError(f"Raw Excel workbook not found: {xlsx_path}")
+
+    workbook = openpyxl.load_workbook(
+        filename=xlsx_path,
+        read_only=True,
+        data_only=True,
+    )
+    with contextlib.closing(workbook):
+        missing_sheets = [
+            name for name in config.sheet_names if name not in workbook.sheetnames
+        ]
+        if missing_sheets:
+            raise SchemaError(
+                f"Workbook {xlsx_path} is missing expected sheets "
+                f"{missing_sheets}; found: {workbook.sheetnames}"
+            )
+
+        conn.execute("DROP TABLE IF EXISTS raw_lines")
+        conn.execute(CREATE_RAW_LINES_SQL)
+
+        sheet_stats: list[SheetLoadStats] = []
+        for sheet_name in config.sheet_names:
+            count = 0
+            blank_skip_count = _BlankSkipCount()
+            batch: list[RawRowTuple] = []
+            for row_tuple in _iter_sheet_rows(
+                workbook=workbook,
+                sheet_name=sheet_name,
+                expected_columns=config.expected_columns,
+                blank_skip_count=blank_skip_count,
+            ):
+                batch.append(row_tuple)
+                if len(batch) >= BATCH_SIZE:
+                    conn.executemany(INSERT_RAW_LINE_SQL, batch)
+                    count += len(batch)
+                    batch.clear()
+            if batch:
+                conn.executemany(INSERT_RAW_LINE_SQL, batch)
+                count += len(batch)
+                batch.clear()
+            sheet_stats.append(
+                SheetLoadStats(
+                    sheet_name=sheet_name,
+                    row_count=count,
+                    blank_rows_skipped=blank_skip_count.value,
+                )
+            )
+
+    return tuple(sheet_stats)
+
+
 def load_raw_to_sqlite(
     xlsx_path: Path,
     config: DatasetConfig = DEFAULT_DATASET_CONFIG,
@@ -275,51 +356,15 @@ def load_raw_to_sqlite(
         ) as db_handle:
             tmp_db = Path(db_handle.name)
 
-        workbook = openpyxl.load_workbook(
-            filename=xlsx_path,
-            read_only=True,
-            data_only=True,
-        )
-        with contextlib.closing(workbook):
-            missing_sheets = [
-                name for name in config.sheet_names if name not in workbook.sheetnames
-            ]
-            if missing_sheets:
-                raise SchemaError(
-                    f"Workbook {xlsx_path} is missing expected sheets "
-                    f"{missing_sheets}; found: {workbook.sheetnames}"
-                )
-
-            sheet_stats: list[SheetLoadStats] = []
-            with contextlib.closing(sqlite3.connect(tmp_db)) as conn, conn:
-                conn.execute(CREATE_RAW_LINES_SQL)
-                for sheet_name in config.sheet_names:
-                    count = 0
-                    batch: list[RawRowTuple] = []
-                    for row_tuple in _iter_sheet_rows(
-                        workbook=workbook,
-                        sheet_name=sheet_name,
-                        expected_columns=config.expected_columns,
-                    ):
-                        batch.append(row_tuple)
-                        if len(batch) >= BATCH_SIZE:
-                            conn.executemany(INSERT_RAW_LINE_SQL, batch)
-                            count += len(batch)
-                            batch.clear()
-                    if batch:
-                        conn.executemany(INSERT_RAW_LINE_SQL, batch)
-                        count += len(batch)
-                        batch.clear()
-                    sheet_stats.append(
-                        SheetLoadStats(sheet_name=sheet_name, row_count=count)
-                    )
+        with contextlib.closing(sqlite3.connect(tmp_db)) as conn, conn:
+            sheet_stats = populate_raw_lines(conn, xlsx_path, config)
 
         os.replace(tmp_db, config.db_path)
         tmp_db = None
 
         return RawLoadResult(
             db_path=config.db_path,
-            sheets=tuple(sheet_stats),
+            sheets=sheet_stats,
         )
     finally:
         if tmp_db is not None and tmp_db.exists():

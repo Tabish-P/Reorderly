@@ -1,4 +1,12 @@
-"""Load raw UCI Online Retail II Excel sheets untouched into SQLite."""
+"""Load raw UCI Online Retail II Excel sheets untouched into SQLite.
+
+``customer_id`` (workbook column ``Customer ID``) and ``invoice_date``
+(workbook column ``InvoiceDate``) are stored as text. Customer IDs are
+normalized, so a numeric cell such as ``13085.0`` is stored as ``"13085"``.
+Invoice dates are stored as ISO 8601 text (for example
+``"2009-12-01 07:45:00"``). Downstream code should treat both columns as
+text, not as floats or datetime objects.
+"""
 
 from __future__ import annotations
 

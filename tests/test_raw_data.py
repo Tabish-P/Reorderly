@@ -272,9 +272,12 @@ def test_load_raw_to_sqlite_preserves_both_sheets_and_quirks_untouched(
     load_result = load_raw_to_sqlite(source_xlsx, config)
 
     assert load_result.total_rows == 5
-    assert [(s.sheet_name, s.row_count) for s in load_result.sheets] == [
-        ("Year 2009-2010", 3),
-        ("Year 2010-2011", 2),
+    assert load_result.total_blank_rows_skipped == 1
+    assert [
+        (s.sheet_name, s.row_count, s.blank_rows_skipped) for s in load_result.sheets
+    ] == [
+        ("Year 2009-2010", 3, 1),
+        ("Year 2010-2011", 2, 0),
     ]
 
     with sqlite3.connect(config.db_path) as conn:

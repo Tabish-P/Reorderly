@@ -76,12 +76,20 @@ class SchemaError(DataPipelineError):
     """Raised when the workbook is missing expected sheets, columns, or types."""
 
 
+@dataclass
+class _BlankSkipCount:
+    """Mutable tally of all-blank worksheet rows skipped while streaming."""
+
+    value: int = 0
+
+
 @dataclass(frozen=True)
 class SheetLoadStats:
-    """Row count loaded from a single Excel worksheet."""
+    """Rows loaded from one worksheet, plus all-blank rows that were skipped."""
 
     sheet_name: str
     row_count: int
+    blank_rows_skipped: int
 
 
 @dataclass(frozen=True)
@@ -95,6 +103,11 @@ class RawLoadResult:
     def total_rows(self) -> int:
         """Total raw rows loaded across all configured sheets."""
         return sum(sheet.row_count for sheet in self.sheets)
+
+    @property
+    def total_blank_rows_skipped(self) -> int:
+        """All-blank worksheet rows skipped across all configured sheets."""
+        return sum(sheet.blank_rows_skipped for sheet in self.sheets)
 
 
 def _as_identifier_text(value: Any) -> str | None:
@@ -204,6 +217,7 @@ def _iter_sheet_rows(
     workbook: openpyxl.Workbook,
     sheet_name: str,
     expected_columns: tuple[str, ...],
+    blank_skip_count: _BlankSkipCount,
 ) -> Iterator[RawRowTuple]:
     """Stream validated raw row tuples from one Excel worksheet."""
     worksheet = workbook[sheet_name]
@@ -226,6 +240,7 @@ def _iter_sheet_rows(
     # Excel rows are 1-indexed; row 1 is the header, so data begins at row 2.
     for row_num, raw_row in enumerate(rows_iter, start=2):
         if all(cell is None for cell in raw_row):
+            blank_skip_count.value += 1
             continue
 
         def cell(index: int, row: tuple[Any, ...] = raw_row) -> Any:
@@ -289,11 +304,13 @@ def populate_raw_lines(
         sheet_stats: list[SheetLoadStats] = []
         for sheet_name in config.sheet_names:
             count = 0
+            blank_skip_count = _BlankSkipCount()
             batch: list[RawRowTuple] = []
             for row_tuple in _iter_sheet_rows(
                 workbook=workbook,
                 sheet_name=sheet_name,
                 expected_columns=config.expected_columns,
+                blank_skip_count=blank_skip_count,
             ):
                 batch.append(row_tuple)
                 if len(batch) >= BATCH_SIZE:
@@ -304,7 +321,13 @@ def populate_raw_lines(
                 conn.executemany(INSERT_RAW_LINE_SQL, batch)
                 count += len(batch)
                 batch.clear()
-            sheet_stats.append(SheetLoadStats(sheet_name=sheet_name, row_count=count))
+            sheet_stats.append(
+                SheetLoadStats(
+                    sheet_name=sheet_name,
+                    row_count=count,
+                    blank_rows_skipped=blank_skip_count.value,
+                )
+            )
 
     return tuple(sheet_stats)
 

@@ -49,13 +49,24 @@ def render_data_quality_report(
         "",
         "### Raw Workbook Sheets (`raw_lines`)",
         "",
-        "| Sheet | Raw rows |",
-        "| --- | ---: |",
+        "| Sheet | Raw rows | Blank rows skipped |",
+        "| --- | ---: | ---: |",
     ]
 
     for sheet in raw_load.sheets:
-        lines.append(f"| `{sheet.sheet_name}` | {sheet.row_count:,} |")
-    lines.append(f"| **Total (`raw_lines`)** | **{raw_load.total_rows:,}** |")
+        lines.append(
+            f"| `{sheet.sheet_name}` | {sheet.row_count:,} | "
+            f"{sheet.blank_rows_skipped:,} |"
+        )
+    lines.append(
+        f"| **Total (`raw_lines`)** | **{raw_load.total_rows:,}** | "
+        f"**{raw_load.total_blank_rows_skipped:,}** |"
+    )
+    lines.append("")
+    lines.append(
+        "All-blank worksheet rows (every cell empty) are counted above and "
+        "are not inserted into `raw_lines`."
+    )
 
     lines.extend(
         [

@@ -74,12 +74,12 @@ The UCI page names the variables *InvoiceNo, StockCode, Description, Quantity, I
 2. **Attribution.** README and demo footer credit the dataset with the citation above and link to CC BY 4.0. Derived tables we publish (e.g. backtest CSVs) carry the same attribution.
 3. **Report, don't silently drop.** Every cleaning rule produces a row in a generated `data_quality_report.md` with counts before and after, and each rule has a unit test on a small fixture:
    - De-duplicate the overlapping sheet window explicitly and report how many rows were removed.
-   - **Cancellations and returns** ( `C` invoices, negative quantities): kept in the raw table with a flag; excluded from gross demand with counts reported; net vs gross demand choice documented.
+   - **Cancellations and returns** ( `C` invoices, negative quantities): kept in the raw table with a flag; excluded from gross demand with counts reported. The net-vs-gross choice is documented in [ADR-002](ADR-002-returns-and-cleaning.md).
    - **Negative or zero prices, `A` invoices, bad-debt adjustments:** flagged and reported.
    - **Non-product codes** (postage, fees, discounts, vouchers, test products, manual adjustments): flagged via an explicit, reviewed list in config, reported, and excluded from SKU demand. Unrecognised non-standard codes are listed for review rather than dropped automatically.
    - **Missing `Customer ID`:** reported only. It does not matter for SKU-level demand, so those rows are kept.
    - **Missing days:** the daily SKU series is built on a full calendar. Closed days (Saturdays, holidays) are recorded as *closed* rather than treated as zero demand or as missing data, and the list of no-transaction days is in the report.
-   - **Duplicate rows:** counted and reported; the decision to keep or drop them is documented (identical lines can be legitimate repeat scans).
+   - **Duplicate rows:** counted and reported. Exact duplicates are dropped (first row kept); the risk that some are genuine repeat scans is recorded in [ADR-002](ADR-002-returns-and-cleaning.md).
 4. **Stock-code normalisation.** Codes are upper-cased and trimmed for grouping; the mapping is recorded in the report.
 
 ## Alternatives considered

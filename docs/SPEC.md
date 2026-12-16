@@ -21,7 +21,7 @@ Reorderly is a read-only decision-support app for small retailers. It forecasts 
 
 ## Scope of v1
 
-- Real public data: UCI Online Retail II (see [ADR-001](adr/ADR-001-dataset.md)), loaded by a download script into SQLite.
+- Real public data: UCI Online Retail II (see [ADR-001](adr/ADR-001-dataset.md); gross-demand cleaning in [ADR-002](adr/ADR-002-returns-and-cleaning.md)), loaded by a download script into SQLite.
 - Honest rolling-origin backtests: naive, seasonal-naive and moving-average baselines vs. `statsforecast` (ETS/AutoARIMA) and LightGBM.
 - Probabilistic forecasts (P10/P50/P90) → reorder point and safety stock.
 - Per-SKU anomaly detection benchmarked on injected anomalies.

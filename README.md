@@ -62,6 +62,22 @@ make test
 
 `make data` downloads and verifies the UCI Online Retail II workbook, then builds `data/reorderly.db` and `data/data_quality_report.md` (the `data/` directory is git-ignored).
 
+## Running the API
+
+After building the local SQLite database with `make data`, start the read-only FastAPI server:
+
+```bash
+make api
+```
+
+This serves the API on `http://127.0.0.1:8000` (interactive OpenAPI docs at `http://127.0.0.1:8000/docs`). SQLite is opened strictly read-only (`mode=ro`, `PRAGMA query_only = ON`) and only `GET` routes are exposed:
+
+- `GET /health` — DB availability and cleaned sales date range (`503` if missing/unreadable)
+- `GET /products?limit=50&offset=0&q=...` — paginated SKU catalog summaries with optional search
+- `GET /products/{sku}/sales?grain=daily|weekly&start=YYYY-MM-DD&end=YYYY-MM-DD` — open-day daily or `open_days`-annotated weekly sales history
+
+Set `REORDERLY_DB_PATH` to point the API at a different SQLite file (defaults to `data/reorderly.db`).
+
 ## Dataset
 
 Retail history comes from the UCI Online Retail II dataset:

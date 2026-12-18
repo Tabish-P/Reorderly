@@ -101,15 +101,15 @@ Compute reorder point and safety stock from P90 lead-time demand, given lead tim
 - [ ] SKUs with too little history are flagged "not enough history".
 - [ ] Output includes a one-line explanation of the inputs used.
 
-### #9 `make backtest` results report and ADR-002
+### #9 `make backtest` results report and ADR-003
 **Labels:** `roadmap`, `docs`, `decision`, `ml`, `v0.2`
-Reproducible command that regenerates the README results table, including segments where ML loses, plus ADR-002 on model and interval choices.
+Reproducible command that regenerates the README results table, including segments where ML loses, plus ADR-003 on model and interval choices.
 
 **Acceptance criteria**
 - [ ] `make backtest` regenerates the results CSV and README table.
 - [ ] Table shows every model vs every baseline on WAPE, MASE, bias, and 80% coverage.
 - [ ] At least one segment where ML loses (or a statement that none was found) is discussed.
-- [ ] ADR-002 merged.
+- [ ] ADR-003 merged.
 
 ---
 
@@ -117,14 +117,14 @@ Reproducible command that regenerates the README results table, including segmen
 
 ### #10 Per-SKU anomaly detection with injected-anomaly benchmark
 **Labels:** `roadmap`, `ml`, `decision`, `v0.3`
-Detect spikes and drops per SKU using seasonal residuals plus a robust z-score or Isolation Forest; benchmark on injected anomalies; record ADR-003 on threshold choice.
+Detect spikes and drops per SKU using seasonal residuals plus a robust z-score or Isolation Forest; benchmark on injected anomalies; record ADR-004 on threshold choice.
 
 **Acceptance criteria**
 - [ ] Injection procedure (types, magnitudes, rate, seed) documented and reproducible.
 - [ ] Precision, recall and false-alarm rate reported at the chosen threshold.
 - [ ] Each flag has a plain-language reason (e.g. "3.1× a typical Tuesday").
 - [ ] Injected anomalies never enter the production data tables.
-- [ ] ADR-003 merged.
+- [ ] ADR-004 merged.
 
 ### #11 Read-only tool layer and assistant endpoint
 **Labels:** `roadmap`, `llm`, `backend`, `v0.3`

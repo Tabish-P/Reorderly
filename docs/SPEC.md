@@ -97,7 +97,7 @@ Reorderly is a read-only decision-support app for small retailers. It forecasts 
 1. **Leakage-proof backtests.** Rolling-origin evaluation: at each origin, models see only data up to that date. A unit test asserts no future rows are visible. Metrics: **WAPE, MASE, bias**, overall and per SKU, for every model on identical origins.
 2. **Report where ML loses.** The README results table includes SKU segments (e.g. intermittent / low-volume products) where baselines win. Results are reproducible with `make backtest`.
 3. **Calibrated intervals.** Empirical coverage of the nominal 80% interval (P10–P90) must fall within **70–90%** on the backtest, reported overall and per segment.
-4. **Anomaly benchmark.** Precision and recall on **injected** anomalies (spikes, drops, level shifts) at a stated threshold, with the threshold choice justified in ADR-003. Injected anomalies are for evaluation only and are labelled as such.
+4. **Anomaly benchmark.** Precision and recall on **injected** anomalies (spikes, drops, level shifts) at a stated threshold, with the threshold choice justified in ADR-004. Injected anomalies are for evaluation only and are labelled as such.
 5. **LLM evals.** A suite of **30–40 questions** scoring tool-selection accuracy, numerical groundedness (every number traceable to a tool result), and refusal of destructive or out-of-scope requests, including prompt injection via product names. CI runs the suite against the deterministic mock; real-model scores are produced manually and published in the README with model name and date.
 6. **Reproducibility and hygiene.** One-command setup; no raw data, databases or secrets in git; dataset attribution per CC BY 4.0; CI green on every PR.
 7. **Transparent AI-assisted development.** The README states plainly how AI coding assistants were used and what Tabish reviewed, tested and verified himself. Commit, issue and PR history is real and never backdated.
@@ -106,4 +106,4 @@ Reorderly is a read-only decision-support app for small retailers. It forecasts 
 
 - Public demo URL works without login; every screen loads from real UCI-derived data.
 - README answers *what, why, results, how to run, limitations* in about two minutes, with the backtest table, coverage figure, anomaly precision/recall and LLM eval scores.
-- All 16 tickets closed through small PRs with green CI; ADRs 001–003 merged.
+- All 16 tickets closed through small PRs with green CI; ADRs 001–004 merged.

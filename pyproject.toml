@@ -16,8 +16,10 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "fastapi>=0.168.1",
     "openpyxl>=3.1",
     "pandas>=2.2",
+    "uvicorn>=0.58.0",
 ]
 
 [project.urls]
@@ -27,6 +29,7 @@ Issues = "https://github.com/Tabish-P/Reorderly/issues"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.29.0",
     "mypy>=1.14",
     "pandas-stubs>=2.2",
     "pytest>=8.3",

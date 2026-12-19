@@ -49,6 +49,9 @@ CREATE TABLE sales_lines (
     revenue REAL NOT NULL,
     customer_id TEXT,
     country TEXT,
+    mistaken_order INTEGER NOT NULL DEFAULT 0,
+    matched_cancel_invoice TEXT,
+    matched_cancel_date TEXT,
     PRIMARY KEY (source_sheet, source_row)
 )
 """
@@ -56,6 +59,7 @@ CREATE TABLE sales_lines (
 CREATE_SALES_LINES_INDEXES_SQL: tuple[str, ...] = (
     "CREATE INDEX idx_sales_lines_sku_date ON sales_lines (stock_code, sale_date)",
     "CREATE INDEX idx_sales_lines_sale_date ON sales_lines (sale_date)",
+    "CREATE INDEX idx_sales_lines_mistaken ON sales_lines (mistaken_order)",
 )
 
 INSERT_SALES_LINE_SQL = """
@@ -72,8 +76,11 @@ INSERT INTO sales_lines (
     price,
     revenue,
     customer_id,
-    country
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    country,
+    mistaken_order,
+    matched_cancel_invoice,
+    matched_cancel_date
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
@@ -463,6 +470,9 @@ def clean_raw_lines(
                 round(qty_int * price_flt, 4),
                 None if pd.isna(cust) else str(cust),
                 None if pd.isna(country) else str(country),
+                0,
+                None,
+                None,
             )
             for (
                 sheet,

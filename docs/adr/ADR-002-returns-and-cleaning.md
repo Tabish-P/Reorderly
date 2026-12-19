@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | What the series is | Demand signal: units customers ordered | Net sales: orders minus returns |
 | Timing | The sale week keeps the order | The return often lands in a later week |
-| Bias | One-off mistaken orders stay in demand until handled separately (see below) | Lagged returns create artificial dips and understate the week the order was placed |
+| Bias | Mistaken orders reversed within the matching window are flagged and removed from demand (see (d)) | Lagged returns create artificial dips and understate the week the order was placed |
 
 A reorder point needs the demand signal. Net sales answer a different question. Because returns lag the original sale, subtracting them in the return week biases weekly models: the sale week stays high and a later week goes negative or near zero for a reason that is not a change in ordering. Gross demand keeps that signal intact and leaves return volume in the quality report.
 
@@ -48,17 +48,28 @@ The closed-day holiday list in `src/reorderly/data/config.py` (`CleaningConfig.k
 
 Downstream code must use `open_days` and `week_start`. It must not treat row order as consecutive calendar weeks, and it must not assume every week has the same number of selling days.
 
-### (d) Large mistaken orders remain in demand
+### (d) Mistaken order/cancel pairs are flagged before demand aggregates
 
-Excluding the cancellation means a large order entered by mistake stays in gross demand. Two examples already in this dataset:
+Excluding cancellations would otherwise leave a mistaken order in gross demand. After `sales_lines` is built, and before daily and weekly aggregates, the pipeline flags a sale when all of the following hold:
 
-- SKU `23843`, 80,995 units, invoice `581483`
-- SKU `23166`, 74,215 units, invoice `541431`
+- same normalized SKU and the same present customer ID (two missing IDs do not match);
+- a `C`-invoice cancellation whose absolute quantity is at least **80%** of the order quantity;
+- the cancellation timestamp is strictly after the order and within **60 minutes**;
+- the order quantity is at least **1** (every order size is in scope).
 
-These spikes are a known limitation. They will be handled in a follow-up before backtests. Until then, forecasts and error metrics on those SKUs are not trustworthy.
+Identical cancellation lines in `raw_lines` are collapsed before matching. Each remaining cancel line and each sale line is used at most once. If several earlier orders qualify, the cancel takes the nearest earlier order; equal timestamps use the earlier `(source_sheet, source_row)`.
+
+Matched sales stay in `sales_lines` with `mistaken_order = 1` and the matched cancellation invoice and timestamp. Aggregates skip those rows. A partial cancel that meets the 80% bar excludes the whole order. A SKU whose every sale is flagged, including SKU `23843`, is omitted from `daily_sku_sales` and `weekly_sku_sales`. `raw_lines` is unchanged.
+
+The 60-minute window covers the two known mistakes (12 and 16 minutes) and a same-morning correction, while leaving lagged returns such as SKU `84347` (28 days) in the sale week. The step runs only under the default `returns_policy="exclude"`. Under `"net"`, cancellations already remain in `sales_lines`.
+
+The two known cases are flagged and removed from demand:
+
+- SKU `23843`, 80,995 units, invoice `581483`, cancelled by `C581484` after 12 minutes
+- SKU `23166`, 74,215 units, invoice `541431`, cancelled by `C541433` after 16 minutes
 
 ## Consequences
 
 - Forecasting and reorder points see gross order demand. Return volume is reported beside the series, not subtracted in the week the return was booked.
-- The `"net"` policy remains available for comparison. It is not the default.
-- Backtests should wait until the mistaken-order spikes in (d) are handled. Weekly models must respect `open_days` as described in (c), and readers of "0 unexplained gaps" should remember (b).
+- The `"net"` policy remains available for comparison. It is not the default. Mistaken-order flagging is not applied under `"net"`.
+- Backtests can now use the cleaned daily and weekly series. Weekly models must respect `open_days` as described in (c), and readers of "0 unexplained gaps" should remember (b).

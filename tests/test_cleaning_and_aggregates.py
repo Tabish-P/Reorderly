@@ -23,6 +23,7 @@ from reorderly.data import (
     build_database,
     clean_raw_lines,
     compute_sha256,
+    flag_mistaken_orders,
     render_data_quality_report,
 )
 from reorderly.data.raw_loader import CREATE_RAW_LINES_SQL, INSERT_RAW_LINE_SQL
@@ -608,6 +609,7 @@ def test_report_says_missing_descriptions_were_removed_by_other_rules() -> None:
     config = DatasetConfig(cleaning=CleaningConfig(known_closed_holidays=()))
     with _make_raw_conn(rows) as conn:
         cleaning = clean_raw_lines(conn, config)
+        mistaken_orders = flag_mistaken_orders(conn, config)
         aggregates = build_aggregates(conn, config)
 
     assert cleaning.quirks.missing_description_rows == 1
@@ -631,6 +633,7 @@ def test_report_says_missing_descriptions_were_removed_by_other_rules() -> None:
             ),
         ),
         cleaning=cleaning,
+        mistaken_orders=mistaken_orders,
         aggregates=aggregates,
         config=config,
     )

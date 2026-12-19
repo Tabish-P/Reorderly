@@ -46,7 +46,8 @@ WITH sku_desc AS (
         COUNT(*) AS desc_count,
         MAX(invoice_date) AS last_invoice_date
     FROM sales_lines
-    WHERE description IS NOT NULL
+    WHERE mistaken_order = 0
+      AND description IS NOT NULL
       AND TRIM(description) != ''
     GROUP BY stock_code, TRIM(description)
 ),
@@ -120,6 +121,7 @@ def fetch_health_summary(conn: sqlite3.Connection) -> HealthResponse:
                 MIN(sale_date) AS first_sale_date,
                 MAX(sale_date) AS last_sale_date
             FROM sales_lines
+            WHERE mistaken_order = 0
             """
         ).fetchone()
     except sqlite3.Error as exc:
@@ -239,6 +241,7 @@ def _fetch_sku_header(
         SELECT TRIM(description) AS description
         FROM sales_lines
         WHERE stock_code = ?
+          AND mistaken_order = 0
           AND description IS NOT NULL
           AND TRIM(description) != ''
         GROUP BY TRIM(description)

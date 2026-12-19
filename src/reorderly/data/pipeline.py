@@ -14,6 +14,7 @@ from reorderly.data.aggregate import AggregateSummary, build_aggregates
 from reorderly.data.clean import CleaningSummary, clean_raw_lines
 from reorderly.data.config import DEFAULT_DATASET_CONFIG, DatasetConfig
 from reorderly.data.download import DownloadResult, UrlOpener, ensure_raw_dataset
+from reorderly.data.mistaken_orders import MistakenOrderSummary, flag_mistaken_orders
 from reorderly.data.raw_loader import (
     RawLoadResult,
     load_raw_to_sqlite,
@@ -38,6 +39,7 @@ class FullPipelineResult:
     download: DownloadResult
     raw_load: RawLoadResult
     cleaning: CleaningSummary
+    mistaken_orders: MistakenOrderSummary
     aggregates: AggregateSummary
     report_path: Path
     elapsed_seconds: float
@@ -70,7 +72,8 @@ def build_database(
     1. Verify or download+extract the pinned UCI Excel workbook.
     2. Build all five SQLite tables (`raw_lines`, `sales_lines`, `calendar_days`,
        `daily_sku_sales`, `weekly_sku_sales`) inside a single temporary database
-       file and atomically replace `config.db_path`.
+       file and atomically replace `config.db_path`. Mistaken order/cancel pairs
+       are flagged on `sales_lines` after cleaning and before aggregation.
     3. Atomically write `config.report_path` (`data/data_quality_report.md`).
     """
     started = time.perf_counter()
@@ -91,6 +94,7 @@ def build_database(
             sheets = populate_raw_lines(conn, download.xlsx_path, config)
             raw_load = RawLoadResult(db_path=config.db_path, sheets=sheets)
             cleaning = clean_raw_lines(conn, config)
+            mistaken_orders = flag_mistaken_orders(conn, config)
             aggregates = build_aggregates(conn, config)
 
         os.replace(tmp_db, config.db_path)
@@ -103,6 +107,7 @@ def build_database(
         download=download,
         raw_load=raw_load,
         cleaning=cleaning,
+        mistaken_orders=mistaken_orders,
         aggregates=aggregates,
         config=config,
     )
@@ -111,6 +116,7 @@ def build_database(
         download=download,
         raw_load=raw_load,
         cleaning=cleaning,
+        mistaken_orders=mistaken_orders,
         aggregates=aggregates,
         report_path=report_path,
         elapsed_seconds=elapsed,

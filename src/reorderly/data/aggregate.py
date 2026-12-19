@@ -56,10 +56,14 @@ CREATE_AGGREGATE_INDEXES_SQL: tuple[str, ...] = (
     "CREATE INDEX idx_weekly_sku_sales_week ON weekly_sku_sales (week_start)",
 )
 
+# Demand series skip mistaken orders that were flagged after cleaning.
+DEMAND_SALES_PREDICATE = "mistaken_order = 0"
+
 POPULATE_DAILY_SQL = """
 WITH sku_span AS (
     SELECT stock_code, MIN(sale_date) AS first_sale_date
     FROM sales_lines
+    WHERE mistaken_order = 0
     GROUP BY stock_code
 ),
 daily_actuals AS (
@@ -71,6 +75,7 @@ daily_actuals AS (
         COUNT(*) AS line_count,
         COUNT(DISTINCT invoice) AS invoice_count
     FROM sales_lines
+    WHERE mistaken_order = 0
     GROUP BY stock_code, sale_date
 )
 INSERT INTO daily_sku_sales (
@@ -116,6 +121,7 @@ sku_first_week AS (
         MIN(c.week_start) AS first_week_start
     FROM sales_lines sl
     JOIN calendar_days c ON c.cal_date = sl.sale_date
+    WHERE sl.mistaken_order = 0
     GROUP BY sl.stock_code
 ),
 weekly_actuals AS (
@@ -128,6 +134,7 @@ weekly_actuals AS (
         COUNT(DISTINCT sl.invoice) AS invoice_count
     FROM sales_lines sl
     JOIN calendar_days c ON c.cal_date = sl.sale_date
+    WHERE sl.mistaken_order = 0
     GROUP BY sl.stock_code, c.week_start
 )
 INSERT INTO weekly_sku_sales (
@@ -294,7 +301,11 @@ def build_aggregates(
     conn.execute(CREATE_WEEKLY_SKU_SALES_SQL)
 
     span_row = conn.execute(
-        "SELECT MIN(sale_date), MAX(sale_date) FROM sales_lines"
+        """
+        SELECT MIN(sale_date), MAX(sale_date)
+        FROM sales_lines
+        WHERE mistaken_order = 0
+        """
     ).fetchone()
     if span_row is None or span_row[0] is None or span_row[1] is None:
         for index_sql in CREATE_AGGREGATE_INDEXES_SQL:
@@ -328,7 +339,13 @@ def build_aggregates(
 
     active_dates = {
         str(row[0])
-        for row in conn.execute("SELECT DISTINCT sale_date FROM sales_lines").fetchall()
+        for row in conn.execute(
+            """
+            SELECT DISTINCT sale_date
+            FROM sales_lines
+            WHERE mistaken_order = 0
+            """
+        ).fetchall()
     }
     holiday_map = config.cleaning.holiday_map()
     closed_weekdays = config.cleaning.closed_weekdays
@@ -374,9 +391,21 @@ def build_aggregates(
         conn.execute(index_sql)
 
     # Verify volume-conservation and closed-day invariants.
+    # Flagged mistaken orders stay in sales_lines for audit and are omitted
+    # from demand, so daily and weekly units must equal unflagged sales units.
     sales_units = int(
         conn.execute("SELECT COALESCE(SUM(quantity), 0) FROM sales_lines").fetchone()[0]
     )
+    flagged_units = int(
+        conn.execute(
+            """
+            SELECT COALESCE(SUM(quantity), 0)
+            FROM sales_lines
+            WHERE mistaken_order = 1
+            """
+        ).fetchone()[0]
+    )
+    demand_units = sales_units - flagged_units
     daily_units = int(
         conn.execute(
             "SELECT COALESCE(SUM(quantity), 0) FROM daily_sku_sales"
@@ -397,10 +426,11 @@ def build_aggregates(
             """
         ).fetchone()[0]
     )
-    if daily_units != sales_units or weekly_units != sales_units:
+    if daily_units != demand_units or weekly_units != demand_units:
         raise RuntimeError(
             "Aggregate unit conservation failed: "
-            f"sales={sales_units}, daily={daily_units}, weekly={weekly_units}"
+            f"sales={sales_units}, flagged={flagged_units}, "
+            f"demand={demand_units}, daily={daily_units}, weekly={weekly_units}"
         )
     if closed_day_leaks != 0:
         raise RuntimeError(
@@ -408,7 +438,13 @@ def build_aggregates(
         )
 
     distinct_skus = int(
-        conn.execute("SELECT COUNT(DISTINCT stock_code) FROM sales_lines").fetchone()[0]
+        conn.execute(
+            """
+            SELECT COUNT(DISTINCT stock_code)
+            FROM sales_lines
+            WHERE mistaken_order = 0
+            """
+        ).fetchone()[0]
     )
     daily_rows = int(conn.execute("SELECT COUNT(*) FROM daily_sku_sales").fetchone()[0])
     daily_zero_filled = int(
@@ -483,5 +519,5 @@ def build_aggregates(
         weekly_zero_filled_rows=weekly_zero_filled,
         open_weeks=open_weeks,
         fully_closed_weeks=fully_closed_weeks,
-        total_units=sales_units,
+        total_units=demand_units,
     )

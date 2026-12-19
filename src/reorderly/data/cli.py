@@ -82,6 +82,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"returns_policy={result.cleaning.returns_policy})"
     )
     print(
+        f"Mistaken orders: {result.mistaken_orders.pair_count:,} pairs, "
+        f"{result.mistaken_orders.units_excluded:,} units flagged "
+        f"(applied={result.mistaken_orders.applied})"
+    )
+    print(
         f"Calendar ({cal.start_date}..{cal.end_date}): "
         f"{cal.open_days:,} open, {cal.closed_saturday_days:,} Saturday closed, "
         f"{cal.closed_holiday_days:,} holiday closed, "

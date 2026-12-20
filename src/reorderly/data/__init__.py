@@ -29,6 +29,11 @@ from reorderly.data.download import (
     ensure_raw_dataset,
     verify_sha256,
 )
+from reorderly.data.mistaken_orders import (
+    MistakenOrderMatch,
+    MistakenOrderSummary,
+    flag_mistaken_orders,
+)
 from reorderly.data.pipeline import (
     FullPipelineResult,
     PipelineResult,
@@ -64,6 +69,8 @@ __all__ = [
     "DownloadResult",
     "FullPipelineResult",
     "IndependentQuirkCounts",
+    "MistakenOrderMatch",
+    "MistakenOrderSummary",
     "PipelineResult",
     "RawLoadResult",
     "ReturnsPolicy",
@@ -74,6 +81,7 @@ __all__ = [
     "build_raw_database",
     "clean_raw_lines",
     "compute_sha256",
+    "flag_mistaken_orders",
     "ensure_raw_dataset",
     "load_raw_to_sqlite",
     "populate_raw_lines",

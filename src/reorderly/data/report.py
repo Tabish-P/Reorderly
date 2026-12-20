@@ -10,6 +10,7 @@ from reorderly.data.aggregate import AggregateSummary
 from reorderly.data.clean import CleaningSummary
 from reorderly.data.config import DEFAULT_DATASET_CONFIG, DatasetConfig
 from reorderly.data.download import DownloadResult
+from reorderly.data.mistaken_orders import MistakenOrderSummary
 from reorderly.data.raw_loader import RawLoadResult
 
 
@@ -52,6 +53,7 @@ def render_data_quality_report(
     download: DownloadResult,
     raw_load: RawLoadResult,
     cleaning: CleaningSummary,
+    mistaken_orders: MistakenOrderSummary,
     aggregates: AggregateSummary,
     config: DatasetConfig = DEFAULT_DATASET_CONFIG,
 ) -> str:
@@ -113,7 +115,10 @@ def render_data_quality_report(
             f"| Post-overlap rows | {cleaning.post_overlap_rows:,} |",
             f"| `sales_lines` rows (cleaned) | {cleaning.final_sales_rows:,} |",
             f"| `sales_lines` total units | {cleaning.final_sales_units:,} |",
-            f"| Distinct SKUs (normalized) | {aggregates.distinct_skus:,} |",
+            f"| Mistaken-order units excluded from demand "
+            f"| {mistaken_orders.units_excluded:,} |",
+            f"| Demand units in daily/weekly aggregates | {aggregates.total_units:,} |",
+            f"| Distinct SKUs with remaining demand | {aggregates.distinct_skus:,} |",
             f"| `calendar_days` rows | {cal.total_calendar_days:,} |",
             f"| `daily_sku_sales` rows (open days only) | {aggregates.daily_rows:,} |",
             f"| `daily_sku_sales` zero-filled open-day rows "
@@ -124,8 +129,9 @@ def render_data_quality_report(
             f"| {aggregates.weekly_zero_filled_rows:,} |",
             "",
             "Forecast SKU selection (minimum history / activity filters) is "
-            "intentionally deferred to a later ticket; all cleaned SKUs are "
-            "present in `daily_sku_sales` and `weekly_sku_sales`.",
+            "intentionally deferred to a later ticket; SKUs with remaining "
+            "unflagged demand are present in `daily_sku_sales` and "
+            "`weekly_sku_sales`.",
             "",
             "## 3. Sequential Cleaning Waterfall (`raw_lines` → `sales_lines`)",
             "",
@@ -202,12 +208,11 @@ def render_data_quality_report(
             "customer order demand (units needed on the shelf when orders arrive). "
             "Because returns lag original orders across weeks, netting cancellations "
             "creates artificial negative demand weeks and under-predicts shelf stock.",
-            "- **Known trade-off:** A large order entered by mistake stays in gross "
-            "demand when its cancellation is excluded. Examples already in this "
-            "dataset: SKU 23843, 80,995 units, invoice 581483; SKU 23166, "
-            "74,215 units, invoice 541431. These spikes are a follow-up before "
-            "backtests (see docs/adr/ADR-002-returns-and-cleaning.md), not "
-            "something the series nets away.",
+            "- **Mistaken orders:** After cleaning, sale lines that a later "
+            "same-customer cancellation reverses inside the configured window "
+            "are flagged and excluded from daily and weekly demand. Details are "
+            "in section 7. Ordinary lagged returns stay out of the series under "
+            "the gross-demand policy (see docs/adr/ADR-002-returns-and-cleaning.md).",
             "",
             "### Excluded Non-Product Stock Codes (Post-Overlap Breakdown)",
             "",
@@ -324,7 +329,73 @@ def render_data_quality_report(
             "closure or a known UK holiday / Christmas–New Year shutdown."
         )
 
-    lines.append("")
+    lines.extend(
+        [
+            "",
+            "## 7. Mistaken Order/Cancel Pairs",
+            "",
+        ]
+    )
+    if not mistaken_orders.applied:
+        lines.extend(
+            [
+                "Matching was not applied because `returns_policy` is "
+                f"`{mistaken_orders.returns_policy}`. Under `net`, cancellation "
+                "lines already remain in `sales_lines`, so flagging the sale as "
+                "well would remove the same units twice.",
+                "",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "A sale line is flagged when a later cancellation by the same "
+                "customer and SKU offsets most of the order inside the time "
+                "window. Flagged rows stay in `sales_lines` and are omitted from "
+                "`daily_sku_sales` and `weekly_sku_sales`. `raw_lines` is unchanged.",
+                "",
+                f"- **Time window:** {mistaken_orders.window_minutes} minutes "
+                "(cancel strictly after the order)",
+                f"- **Minimum offset:** {mistaken_orders.min_offset_ratio:.0%} "
+                "of the order quantity",
+                f"- **Minimum order quantity:** {mistaken_orders.min_quantity}",
+                "- **Tie-break:** nearest earlier order; equal timestamps use "
+                "the earlier `(source_sheet, source_row)`",
+                f"- **Matched pairs:** {mistaken_orders.pair_count:,}",
+                f"- **Units excluded from demand:** {mistaken_orders.units_excluded:,}",
+                "",
+            ]
+        )
+        top_matches = mistaken_orders.top_matches[:10]
+        if top_matches:
+            lines.extend(
+                [
+                    "### Top matched cases",
+                    "",
+                    "| SKU | Invoice | Quantity | Customer | Cancellation invoice "
+                    "| Minutes between |",
+                    "| --- | --- | ---: | --- | --- | ---: |",
+                ]
+            )
+            for match in top_matches:
+                lines.append(
+                    f"| `{match.stock_code}` | `{match.invoice}` | "
+                    f"{match.quantity:,} | `{match.customer_id}` | "
+                    f"`{match.cancel_invoice}` | {match.minutes_between:,} |"
+                )
+            lines.append("")
+        else:
+            lines.extend(["No mistaken order/cancel pairs were flagged.", ""])
+
+        lines.extend(
+            [
+                "A SKU whose every sale line is flagged is omitted from the daily "
+                "and weekly series, because it has no remaining demand. The flagged "
+                "rows remain in `sales_lines` for audit.",
+                "",
+            ]
+        )
+
     return "\n".join(lines)
 
 
@@ -333,6 +404,7 @@ def write_data_quality_report(
     download: DownloadResult,
     raw_load: RawLoadResult,
     cleaning: CleaningSummary,
+    mistaken_orders: MistakenOrderSummary,
     aggregates: AggregateSummary,
     config: DatasetConfig = DEFAULT_DATASET_CONFIG,
 ) -> Path:
@@ -341,6 +413,7 @@ def write_data_quality_report(
         download=download,
         raw_load=raw_load,
         cleaning=cleaning,
+        mistaken_orders=mistaken_orders,
         aggregates=aggregates,
         config=config,
     )

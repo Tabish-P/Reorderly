@@ -153,6 +153,9 @@ def build_synthetic_api_db(
                 round(row.quantity * row.price, 4),
                 row.customer_id,
                 row.country,
+                0,
+                None,
+                None,
             )
             for row_num, row in enumerate(rows, start=2)
         ]

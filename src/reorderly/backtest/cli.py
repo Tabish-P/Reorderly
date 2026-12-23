@@ -1,8 +1,9 @@
-"""Command-line interface for running the rolling-origin baseline backtest."""
+"""Command-line interface for running rolling-origin weekly demand backtests."""
 
 from __future__ import annotations
 
 import argparse
+import math
 import sqlite3
 import sys
 import time
@@ -11,15 +12,15 @@ from dataclasses import replace
 from pathlib import Path
 
 from reorderly.backtest.config import DEFAULT_BACKTEST_CONFIG
-from reorderly.backtest.runner import run_backtest_from_db
+from reorderly.backtest.runner import resolve_models, run_backtest_from_db
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m reorderly.backtest",
         description=(
-            "Run leakage-proof rolling-origin weekly backtests for baseline "
-            "demand models and export deterministic CSVs."
+            "Run leakage-proof rolling-origin weekly backtests for baseline, "
+            "statistical, and ML demand models and export deterministic CSVs."
         ),
     )
     parser.add_argument(
@@ -44,6 +45,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Output CSV path for leaderboard metrics "
             "(default: data/backtest_summary.csv)."
+        ),
+    )
+    parser.add_argument(
+        "--models",
+        type=str,
+        default="all",
+        help=(
+            "Model preset or comma-separated names: all, baselines, stats, ml, "
+            "naive, seasonal_naive, moving_average, auto_ets, auto_arima, "
+            "lightgbm (default: all)."
         ),
     )
     parser.add_argument(
@@ -72,8 +83,26 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _fmt_pct(value: float, width: int = 9) -> str:
+    if math.isnan(value):
+        return f"{'-':>{width}}"
+    return f"{value:>{width - 1}.2%}"
+
+
+def _fmt_signed_pct(value: float, width: int = 9) -> str:
+    if math.isnan(value):
+        return f"{'-':>{width}}"
+    return f"{value:>+{width - 1}.2%}"
+
+
+def _fmt_float(value: float, precision: int = 4, width: int = 10) -> str:
+    if math.isnan(value):
+        return f"{'-':>{width}}"
+    return f"{value:>{width}.{precision}f}"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the baseline backtest and print a compact leaderboard."""
+    """Run the rolling-origin backtest and print the leaderboard."""
     args = _build_parser().parse_args(argv)
     config = replace(
         DEFAULT_BACKTEST_CONFIG,
@@ -88,18 +117,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     started = time.perf_counter()
     try:
-        result = run_backtest_from_db(config)
+        selected_models = resolve_models(args.models, config)
+        result = run_backtest_from_db(config, models=selected_models)
     except (FileNotFoundError, ValueError, OSError, sqlite3.Error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     elapsed = time.perf_counter() - started
 
     sel = result.selection
+    model_list = ", ".join(m.name for m in selected_models)
     print(
         f"Origins ({len(config.origins)}): "
         f"{config.origins[0]} .. {config.origins[-1]} | horizon={config.horizon}w | "
         f"seed={config.seed}"
     )
+    print(f"Models ({len(selected_models)}): {model_list}")
     print(
         f"Eligible SKUs at {sel.first_origin}: {len(sel.eligible_skus):,} / "
         f"{sel.total_skus_observed:,} observed "
@@ -118,22 +150,70 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     overall = result.summary.loc[result.summary["segment"] == "all"]
     print("\nOverall leaderboard (all eligible SKUs):")
-    print(f"{'model':<18} {'WAPE':>10} {'MASE':>10} {'bias':>10} {'rows':>10}")
-    for model_name, wape_val, mase_val, bias_val, eval_rows in zip(
+    print(
+        f"{'model':<16} {'WAPE':>9} {'MASE':>9} {'bias':>9} "
+        f"{'cov_80':>9} {'fixups':>9} {'time(s)':>9} {'rows':>9}"
+    )
+    for (
+        model_name,
+        wape_val,
+        mase_val,
+        bias_val,
+        cov_val,
+        fixups_val,
+        runtime_val,
+        eval_rows,
+    ) in zip(
         overall["model"].astype(str).tolist(),
         overall["wape"].astype(float).tolist(),
         overall["mase"].astype(float).tolist(),
         overall["bias"].astype(float).tolist(),
+        overall["coverage_80"].astype(float).tolist(),
+        overall["quantile_fixups"].astype(int).tolist(),
+        overall["runtime_seconds"].astype(float).tolist(),
         overall["eval_rows"].astype(int).tolist(),
         strict=True,
     ):
         print(
-            f"{model_name:<18} "
-            f"{wape_val:>9.2%} "
-            f"{mase_val:>10.4f} "
-            f"{bias_val:>+9.2%} "
-            f"{eval_rows:>10,}"
+            f"{model_name:<16} "
+            f"{_fmt_pct(wape_val, 9)} "
+            f"{_fmt_float(mase_val, 4, 9)} "
+            f"{_fmt_signed_pct(bias_val, 9)} "
+            f"{_fmt_pct(cov_val, 9)} "
+            f"{fixups_val:>9,} "
+            f"{_fmt_float(runtime_val, 2, 9)} "
+            f"{eval_rows:>9,}"
         )
+
+    seg_cov = result.summary.loc[
+        (result.summary["segment"] != "all") & result.summary["coverage_80"].notna()
+    ]
+    if not seg_cov.empty:
+        print("\n80% interval coverage by SKU segment:")
+        print(f"{'model':<16} {'steady':>10} {'moderate':>10} {'intermittent':>14}")
+        piv = seg_cov.pivot(index="model", columns="segment", values="coverage_80")
+        for model_name in sorted(piv.index.astype(str).tolist()):
+            steady_v = (
+                float(piv.loc[model_name, "steady"])
+                if "steady" in piv.columns
+                else math.nan
+            )
+            mod_v = (
+                float(piv.loc[model_name, "moderate"])
+                if "moderate" in piv.columns
+                else math.nan
+            )
+            inter_v = (
+                float(piv.loc[model_name, "intermittent"])
+                if "intermittent" in piv.columns
+                else math.nan
+            )
+            print(
+                f"{model_name:<16} "
+                f"{_fmt_pct(steady_v, 10)} "
+                f"{_fmt_pct(mod_v, 10)} "
+                f"{_fmt_pct(inter_v, 14)}"
+            )
 
     print(
         f"\nWrote {config.forecasts_csv_path} ({len(result.forecasts):,} rows) "

@@ -6,16 +6,19 @@ import contextlib
 import datetime as dt
 import math
 import sqlite3
-from collections.abc import Sequence
-from dataclasses import dataclass
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from reorderly.backtest.config import BacktestConfig
 from reorderly.backtest.dataset import WeeklyBacktestDataset, load_weekly_dataset
-from reorderly.backtest.metrics import bias, in_sample_naive_mae, wape
+from reorderly.backtest.metrics import bias, coverage_80, in_sample_naive_mae, wape
+from reorderly.backtest.ml import LightGBMQuantileModel
 from reorderly.backtest.models import (
     ForecastModel,
     MovingAverageBaseline,
@@ -24,6 +27,7 @@ from reorderly.backtest.models import (
     TargetWeek,
 )
 from reorderly.backtest.selection import SelectionSummary, select_eligible_skus
+from reorderly.backtest.statistical import AutoARIMAModel, AutoETSModel
 
 FORECAST_OUTPUT_COLUMNS: tuple[str, ...] = (
     "model",
@@ -53,6 +57,9 @@ SUMMARY_OUTPUT_COLUMNS: tuple[str, ...] = (
     "wape",
     "mase",
     "bias",
+    "coverage_80",
+    "quantile_fixups",
+    "runtime_seconds",
     "mase_valid_pairs",
     "mase_skipped_zero_scale",
 )
@@ -96,6 +103,9 @@ CREATE TABLE backtest_summary (
     wape REAL,
     mase REAL,
     bias REAL,
+    coverage_80 REAL,
+    quantile_fixups INTEGER NOT NULL,
+    runtime_seconds REAL,
     mase_valid_pairs INTEGER NOT NULL,
     mase_skipped_zero_scale INTEGER NOT NULL,
     PRIMARY KEY (model, segment)
@@ -111,6 +121,8 @@ class BacktestResult:
     selection: SelectionSummary
     forecasts: pd.DataFrame
     summary: pd.DataFrame
+    model_runtimes: dict[str, float] = field(default_factory=dict)
+    model_quantile_fixups: dict[str, int] = field(default_factory=dict)
 
 
 def default_baseline_models(config: BacktestConfig) -> tuple[ForecastModel, ...]:
@@ -120,6 +132,77 @@ def default_baseline_models(config: BacktestConfig) -> tuple[ForecastModel, ...]
         SeasonalNaiveBaseline(season_length=config.seasonal_period_weeks),
         MovingAverageBaseline(window=config.moving_average_window),
     )
+
+
+def default_statistical_models(config: BacktestConfig) -> tuple[ForecastModel, ...]:
+    """Instantiate local statistical models (`AutoETS`, `AutoARIMA`)."""
+    _ = config
+    return (
+        AutoETSModel(season_length=1),
+        AutoARIMAModel(season_length=1, stepwise=True, approximation=True),
+    )
+
+
+def default_ml_models(config: BacktestConfig) -> tuple[ForecastModel, ...]:
+    """Instantiate global ML quantile models (`LightGBM`)."""
+    _ = config
+    return (LightGBMQuantileModel(),)
+
+
+def default_all_models(config: BacktestConfig) -> tuple[ForecastModel, ...]:
+    """Instantiate all 6 backtest models (baselines + statsforecast + LightGBM)."""
+    return (
+        *default_baseline_models(config),
+        *default_statistical_models(config),
+        *default_ml_models(config),
+    )
+
+
+def resolve_models(spec: str, config: BacktestConfig) -> tuple[ForecastModel, ...]:
+    """Resolve a CLI `--models` preset or comma-separated list into models.
+
+    Accepted presets: `all`, `baselines`, `stats`, `ml`.
+    Accepted individual names: `naive`, `seasonal_naive`, `moving_average`,
+    `auto_ets`, `auto_arima`, `lightgbm`.
+    """
+    tokens = [tok.strip().lower() for tok in spec.split(",") if tok.strip()]
+    if not tokens:
+        raise ValueError("models specification must not be empty")
+
+    baselines = default_baseline_models(config)
+    stats = default_statistical_models(config)
+    ml = default_ml_models(config)
+    all_models = (*baselines, *stats, *ml)
+
+    by_name: dict[str, ForecastModel] = {m.name: m for m in all_models}
+    presets: dict[str, tuple[ForecastModel, ...]] = {
+        "all": all_models,
+        "baselines": baselines,
+        "stats": stats,
+        "ml": ml,
+    }
+
+    selected: list[ForecastModel] = []
+    seen: set[str] = set()
+    valid_options = sorted([*presets.keys(), *by_name.keys()])
+
+    for token in tokens:
+        if token in presets:
+            for model in presets[token]:
+                if model.name not in seen:
+                    seen.add(model.name)
+                    selected.append(model)
+        elif token in by_name:
+            if token not in seen:
+                seen.add(token)
+                selected.append(by_name[token])
+        else:
+            raise ValueError(
+                f"Unknown model or preset {token!r}. "
+                f"Valid choices: {', '.join(valid_options)}"
+            )
+
+    return tuple(selected)
 
 
 def _resolve_target_weeks(
@@ -196,9 +279,26 @@ def _validate_model_predictions(
     normalized["p10"] = pd.to_numeric(normalized["p10"], errors="coerce")
     normalized["p90"] = pd.to_numeric(normalized["p90"], errors="coerce")
 
-    if normalized["p50"].isna().any():
+    if (
+        normalized["p50"].isna().any()
+        or not np.isfinite(normalized["p50"].to_numpy(dtype=np.float64)).all()
+    ):
         raise ValueError(
-            f"Model {model_name!r} at origin {origin} produced NaN p50 predictions"
+            f"Model {model_name!r} at origin {origin} produced non-finite p50 "
+            "predictions"
+        )
+
+    p10_arr = normalized["p10"].to_numpy(dtype=np.float64)
+    p90_arr = normalized["p90"].to_numpy(dtype=np.float64)
+    if np.isinf(p10_arr).any() or np.isinf(p90_arr).any():
+        raise ValueError(
+            f"Model {model_name!r} at origin {origin} produced infinite p10/p90 "
+            "predictions"
+        )
+    if bool((np.isnan(p10_arr) != np.isnan(p90_arr)).any()):
+        raise ValueError(
+            f"Model {model_name!r} at origin {origin} produced half-missing "
+            "quantiles (p10 and p90 must both be present or both be NaN)"
         )
 
     expected_pairs = {
@@ -218,15 +318,69 @@ def _validate_model_predictions(
             f"expected {len(expected_pairs)} exact (stock_code, target_week) pairs"
         )
 
+    expected_horizon_by_week = {t.week_start: t.horizon for t in target_weeks}
+    expected_horizons = normalized["target_week"].map(expected_horizon_by_week)
+    if not bool((normalized["horizon"] == expected_horizons).all()):
+        raise ValueError(
+            f"Model {model_name!r} at origin {origin} returned horizon values "
+            "that do not match target_weeks"
+        )
+
     return normalized[["stock_code", "target_week", "horizon", "p50", "p10", "p90"]]
 
 
+def _postprocess_predictions(
+    preds: pd.DataFrame,
+) -> tuple[pd.DataFrame, NDArray[np.bool_]]:
+    """Enforce `0 <= p10 <= p50 <= p90` and return per-row fix-up flags.
+
+    1. Clips negative `p50`, `p10`, and `p90` values to `0.0`.
+    2. Where `p10` and `p90` are present, clamps tails to `p50`
+       (`p10 = min(p10, p50)`, `p90 = max(p90, p50)`) so `p50` remains
+       authoritative for point-accuracy metrics.
+    """
+    out = preds.copy()
+    p50_raw = out["p50"].to_numpy(dtype=np.float64)
+    p10_raw = out["p10"].to_numpy(dtype=np.float64)
+    p90_raw = out["p90"].to_numpy(dtype=np.float64)
+
+    p50_fixed = np.maximum(p50_raw, 0.0)
+    was_fixed: NDArray[np.bool_] = p50_fixed != p50_raw
+
+    has_q = (~np.isnan(p10_raw)) & (~np.isnan(p90_raw))
+    p10_fixed = p10_raw.copy()
+    p90_fixed = p90_raw.copy()
+    if np.any(has_q):
+        lo_clipped = np.maximum(p10_raw[has_q], 0.0)
+        hi_clipped = np.maximum(p90_raw[has_q], 0.0)
+        mid = p50_fixed[has_q]
+        lo_mono = np.minimum(lo_clipped, mid)
+        hi_mono = np.maximum(hi_clipped, mid)
+
+        q_changed = (lo_mono != p10_raw[has_q]) | (hi_mono != p90_raw[has_q])
+        was_fixed[has_q] |= q_changed
+        p10_fixed[has_q] = lo_mono
+        p90_fixed[has_q] = hi_mono
+
+    out["p50"] = p50_fixed
+    out["p10"] = p10_fixed
+    out["p90"] = p90_fixed
+    return out, was_fixed
+
+
 def _summarize_group(
-    group: pd.DataFrame, model_name: str, segment: str
+    group: pd.DataFrame,
+    model_name: str,
+    segment: str,
+    *,
+    quantile_fixups: int = 0,
+    runtime_seconds: float = math.nan,
 ) -> dict[str, object]:
-    """Compute WAPE, mean per-(origin, SKU) MASE, and relative bias for a slice."""
+    """Compute WAPE, MASE, relative bias, and 80% coverage for a forecast slice."""
     actuals = group["actual"].to_numpy(dtype=np.float64)
     preds = group["p50"].to_numpy(dtype=np.float64)
+    p10 = group["p10"].to_numpy(dtype=np.float64)
+    p90 = group["p90"].to_numpy(dtype=np.float64)
 
     pair_stats = group.groupby(["origin", "stock_code"], sort=False).agg(
         pair_mae=("abs_error", "mean"),
@@ -255,22 +409,50 @@ def _summarize_group(
         "wape": wape(actuals, preds),
         "mase": mean_mase,
         "bias": bias(actuals, preds),
+        "coverage_80": coverage_80(actuals, p10, p90),
+        "quantile_fixups": int(quantile_fixups),
+        "runtime_seconds": float(runtime_seconds),
         "mase_valid_pairs": valid_pairs,
         "mase_skipped_zero_scale": skipped_zero_scale,
     }
 
 
-def summarize_forecasts(forecasts: pd.DataFrame) -> pd.DataFrame:
+def summarize_forecasts(
+    forecasts: pd.DataFrame,
+    *,
+    fixup_counts: Mapping[tuple[str, str], int] | None = None,
+    model_runtimes: Mapping[str, float] | None = None,
+) -> pd.DataFrame:
     """Aggregate forecast rows into an overall + per-segment leaderboard."""
     if forecasts.empty:
         return pd.DataFrame(columns=list(SUMMARY_OUTPUT_COLUMNS))
 
+    fixups = fixup_counts or {}
+    runtimes = model_runtimes or {}
+
     rows: list[dict[str, object]] = []
     for model_key, model_df in forecasts.groupby("model", sort=True):
         model_name = str(model_key)
-        rows.append(_summarize_group(model_df, model_name, "all"))
+        rows.append(
+            _summarize_group(
+                model_df,
+                model_name,
+                "all",
+                quantile_fixups=fixups.get((model_name, "all"), 0),
+                runtime_seconds=runtimes.get(model_name, math.nan),
+            )
+        )
         for seg_key, seg_df in model_df.groupby("segment", sort=True):
-            rows.append(_summarize_group(seg_df, model_name, str(seg_key)))
+            seg_name = str(seg_key)
+            rows.append(
+                _summarize_group(
+                    seg_df,
+                    model_name,
+                    seg_name,
+                    quantile_fixups=fixups.get((model_name, seg_name), 0),
+                    runtime_seconds=math.nan,
+                )
+            )
 
     summary = pd.DataFrame(rows, columns=list(SUMMARY_OUTPUT_COLUMNS))
     summary["_seg_order"] = summary["segment"].map(
@@ -319,6 +501,11 @@ def run_backtest(
     ].copy()
 
     forecast_frames: list[pd.DataFrame] = []
+    model_runtimes: dict[str, float] = {m.name: 0.0 for m in active_models}
+    fixup_counts: dict[tuple[str, str], int] = {
+        (m.name, "all"): 0 for m in active_models
+    }
+
     for origin in config.origins:
         target_weeks = _resolve_target_weeks(dataset.calendar, origin, config.horizon)
         if not target_weeks:
@@ -350,19 +537,24 @@ def run_backtest(
 
         for model in active_models:
             # Pass a defensive copy so no model can mutate shared history in-place.
+            started = time.perf_counter()
             raw_preds = model.predict(
                 history=history.copy(deep=True),
                 origin=origin,
                 target_weeks=tuple(target_weeks),
                 seed=config.seed,
             )
-            preds = _validate_model_predictions(
+            model_runtimes[model.name] += time.perf_counter() - started
+
+            validated = _validate_model_predictions(
                 raw_preds,
                 model_name=model.name,
                 origin=origin,
                 expected_skus=eligible_codes,
                 target_weeks=target_weeks,
             )
+            preds, was_fixed = _postprocess_predictions(validated)
+
             merged = preds.merge(
                 actual_rows,
                 on=["stock_code", "target_week"],
@@ -378,7 +570,18 @@ def run_backtest(
             )
             merged["abs_error"] = np.abs(merged["actual"] - merged["p50"])
             merged["signed_error"] = merged["p50"] - merged["actual"]
+
+            # Track exact quantile/non-negativity fix-up counts overall and by segment.
+            fixup_counts[(model.name, "all")] += int(np.sum(was_fixed))
+            if np.any(was_fixed):
+                fixed_segments = merged.loc[was_fixed, "segment"].value_counts()
+                for seg_name, count in fixed_segments.items():
+                    key = (model.name, str(seg_name))
+                    fixup_counts[key] = fixup_counts.get(key, 0) + int(count)
+
             forecast_frames.append(merged[list(FORECAST_OUTPUT_COLUMNS)])
+
+    model_fixup_totals = {m.name: fixup_counts[(m.name, "all")] for m in active_models}
 
     if not forecast_frames:
         empty_forecasts = pd.DataFrame(columns=list(FORECAST_OUTPUT_COLUMNS))
@@ -388,6 +591,8 @@ def run_backtest(
             selection=selection,
             forecasts=empty_forecasts,
             summary=empty_summary,
+            model_runtimes=model_runtimes,
+            model_quantile_fixups=model_fixup_totals,
         )
 
     forecasts = (
@@ -395,12 +600,18 @@ def run_backtest(
         .sort_values(["model", "origin", "stock_code", "horizon"], kind="mergesort")
         .reset_index(drop=True)
     )
-    summary = summarize_forecasts(forecasts)
+    summary = summarize_forecasts(
+        forecasts,
+        fixup_counts=fixup_counts,
+        model_runtimes=model_runtimes,
+    )
     return BacktestResult(
         config=config,
         selection=selection,
         forecasts=forecasts,
         summary=summary,
+        model_runtimes=model_runtimes,
+        model_quantile_fixups=model_fixup_totals,
     )
 
 
@@ -520,6 +731,9 @@ def save_backtest_sqlite(result: BacktestResult, db_path: Path) -> None:
                 _clean_sqlite_float(wape_val),
                 _clean_sqlite_float(mase_val),
                 _clean_sqlite_float(bias_val),
+                _clean_sqlite_float(cov80_val),
+                int(fixups_val),
+                _clean_sqlite_float(runtime_val),
                 int(mase_valid_pairs),
                 int(mase_skipped_zero_scale),
             )
@@ -534,6 +748,9 @@ def save_backtest_sqlite(result: BacktestResult, db_path: Path) -> None:
                 wape_val,
                 mase_val,
                 bias_val,
+                cov80_val,
+                fixups_val,
+                runtime_val,
                 mase_valid_pairs,
                 mase_skipped_zero_scale,
             ) in zip(
@@ -547,6 +764,9 @@ def save_backtest_sqlite(result: BacktestResult, db_path: Path) -> None:
                 result.summary["wape"].tolist(),
                 result.summary["mase"].tolist(),
                 result.summary["bias"].tolist(),
+                result.summary["coverage_80"].tolist(),
+                result.summary["quantile_fixups"].astype(int).tolist(),
+                result.summary["runtime_seconds"].tolist(),
                 result.summary["mase_valid_pairs"].astype(int).tolist(),
                 result.summary["mase_skipped_zero_scale"].astype(int).tolist(),
                 strict=True,
@@ -557,8 +777,9 @@ def save_backtest_sqlite(result: BacktestResult, db_path: Path) -> None:
             INSERT INTO backtest_summary (
                 model, segment, sku_count, origin_count, eval_rows,
                 total_actual, total_predicted, wape, mase, bias,
+                coverage_80, quantile_fixups, runtime_seconds,
                 mase_valid_pairs, mase_skipped_zero_scale
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             summary_rows,
         )

@@ -17,8 +17,10 @@ classifiers = [
 ]
 dependencies = [
     "fastapi>=0.168.1",
+    "lightgbm>=4.7.0",
     "openpyxl>=3.1",
     "pandas>=2.2",
+    "statsforecast>=2.0.3",
     "uvicorn>=0.58.0",
 ]
 
@@ -58,3 +60,7 @@ strict = true
 warn_unused_configs = true
 mypy_path = "src"
 packages = ["reorderly"]
+
+[[tool.mypy.overrides]]
+module = ["statsforecast", "statsforecast.*", "lightgbm", "lightgbm.*"]
+ignore_missing_imports = true

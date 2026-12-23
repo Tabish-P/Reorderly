@@ -1,4 +1,4 @@
-"""Retail demand forecast accuracy metrics: WAPE, MASE, and relative bias.
+"""Retail demand forecast accuracy metrics: WAPE, MASE, bias, and 80% coverage.
 
 Conventions:
 - WAPE = sum(|y - yhat|) / sum(|y|). Returns NaN when sum(|y|) == 0 or empty.
@@ -9,6 +9,9 @@ Conventions:
 - bias = sum(yhat - y) / sum(|y|). Positive means over-forecasting (excess
   stock risk); negative means under-forecasting (stockout risk). Returns NaN
   when sum(|y|) == 0 or empty.
+- coverage_80 = fraction of finite-interval rows with `p10 <= y <= p90`.
+  Returns NaN when no rows have finite `(p10, p90)` intervals (e.g. point-only
+  baselines) or when empty.
 """
 
 from __future__ import annotations
@@ -91,3 +94,30 @@ def mase(actuals: ArrayLike, predictions: ArrayLike, scale: float) -> float:
         return math.nan
     mae = float(np.mean(np.abs(y - yhat)))
     return mae / scale
+
+
+def coverage_80(
+    actuals: ArrayLike,
+    p10: ArrayLike,
+    p90: ArrayLike,
+) -> float:
+    """Empirical 80% prediction interval coverage: mean(p10 <= actual <= p90).
+
+    Rows with NaN `p10` or `p90` are ignored; returns NaN if empty or if no
+    valid prediction intervals are present (such as point-only baselines).
+    """
+    y = _to_1d_float_array(actuals, "actuals")
+    lo = _to_1d_float_array(p10, "p10")
+    hi = _to_1d_float_array(p90, "p90")
+    if not (y.shape[0] == lo.shape[0] == hi.shape[0]):
+        raise ValueError(
+            "actuals, p10, and p90 must have equal length "
+            f"({y.shape[0]}, {lo.shape[0]}, {hi.shape[0]})"
+        )
+    if y.size == 0:
+        return math.nan
+    valid = (~np.isnan(y)) & (~np.isnan(lo)) & (~np.isnan(hi))
+    if not np.any(valid):
+        return math.nan
+    covered = (y[valid] >= lo[valid]) & (y[valid] <= hi[valid])
+    return float(np.mean(covered))

@@ -19,6 +19,7 @@ from reorderly.backtest.dataset import WeeklyBacktestDataset, build_weekly_datas
 from reorderly.backtest.models import PREDICTION_COLUMNS, TargetWeek
 from reorderly.backtest.runner import (
     default_baseline_models,
+    resolve_models,
     run_backtest,
     run_backtest_from_db,
 )
@@ -307,7 +308,7 @@ def test_deterministic_rerun_and_sqlite_persistence_and_cli(tmp_path: Path) -> N
     origin_1 = (base + dt.timedelta(weeks=5)).isoformat()
     origin_2 = (base + dt.timedelta(weeks=7)).isoformat()
 
-    def _run_once(tag: str) -> tuple[bytes, bytes]:
+    def _run_once(tag: str) -> tuple[bytes, pd.DataFrame]:
         f_csv = tmp_path / f"forecasts_{tag}.csv"
         s_csv = tmp_path / f"summary_{tag}.csv"
         cfg = BacktestConfig(
@@ -329,13 +330,19 @@ def test_deterministic_rerun_and_sqlite_persistence_and_cli(tmp_path: Path) -> N
             ),
         )
         run_backtest_from_db(cfg)
-        return f_csv.read_bytes(), s_csv.read_bytes()
+        return f_csv.read_bytes(), pd.read_csv(s_csv)
 
-    f_bytes_1, s_bytes_1 = _run_once("run1")
-    f_bytes_2, s_bytes_2 = _run_once("run2")
+    f_bytes_1, s_df_1 = _run_once("run1")
+    f_bytes_2, s_df_2 = _run_once("run2")
 
     assert f_bytes_1 == f_bytes_2
-    assert s_bytes_1 == s_bytes_2
+    # All deterministic summary columns match exactly; runtime_seconds is >= 0 on `all`.
+    det_cols = [c for c in s_df_1.columns if c != "runtime_seconds"]
+    pd.testing.assert_frame_equal(s_df_1[det_cols], s_df_2[det_cols], check_exact=True)
+    all_rows = s_df_1.loc[s_df_1["segment"] == "all"]
+    seg_rows = s_df_1.loc[s_df_1["segment"] != "all"]
+    assert (all_rows["runtime_seconds"] >= 0.0).all()
+    assert seg_rows["runtime_seconds"].isna().all()
 
     # Verify optional SQLite persistence created both tables cleanly.
     with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -351,3 +358,134 @@ def test_deterministic_rerun_and_sqlite_persistence_and_cli(tmp_path: Path) -> N
     # CLI smoke test on missing DB returns clear non-zero exit code without crashing.
     exit_code = backtest_cli_main(["--db-path", str(tmp_path / "missing.db")])
     assert exit_code == 1
+    # Unknown --models value also returns non-zero exit code cleanly.
+    bad_models_code = backtest_cli_main(
+        ["--db-path", str(db_path), "--models", "unknown_model"]
+    )
+    assert bad_models_code == 1
+
+
+class _UnfixedQuantileModel:
+    """Synthetic model emitting negative values and quantile crossings."""
+
+    @property
+    def name(self) -> str:
+        return "unfixed_quantiles"
+
+    def predict(
+        self,
+        history: pd.DataFrame,
+        origin: str,
+        target_weeks: Sequence[TargetWeek],
+        seed: int = 42,
+    ) -> pd.DataFrame:
+        _ = (origin, seed)
+        skus = sorted(history["stock_code"].astype(str).unique().tolist())
+        rows: list[tuple[str, str, int, float, float, float]] = []
+        for sku in skus:
+            for t in target_weeks:
+                if sku == "SKU_A" and t.horizon == 1:
+                    # Negative p10 -> fixed to 0.0
+                    rows.append((sku, t.week_start, t.horizon, 10.0, -3.5, 20.0))
+                elif sku == "SKU_A" and t.horizon == 2:
+                    # Crossing p10 > p50 and p90 < p50 -> tails clamped to p50=15.0
+                    rows.append((sku, t.week_start, t.horizon, 15.0, 18.0, 12.0))
+                elif sku == "SKU_B" and t.horizon == 1:
+                    # Negative p50 -> clipped to 0.0 (p10 also clipped/clamped to 0.0)
+                    rows.append((sku, t.week_start, t.horizon, -2.0, -5.0, 4.0))
+                else:
+                    # Already valid: 0 <= 2 <= 8 <= 16 -> NOT counted as fixup
+                    rows.append((sku, t.week_start, t.horizon, 8.0, 2.0, 16.0))
+        return pd.DataFrame(rows, columns=list(PREDICTION_COLUMNS))
+
+
+class _BadHorizonModel:
+    """Synthetic model that returns wrong horizon numbers."""
+
+    @property
+    def name(self) -> str:
+        return "bad_horizon"
+
+    def predict(
+        self,
+        history: pd.DataFrame,
+        origin: str,
+        target_weeks: Sequence[TargetWeek],
+        seed: int = 42,
+    ) -> pd.DataFrame:
+        _ = (origin, seed)
+        skus = sorted(history["stock_code"].astype(str).unique().tolist())
+        rows = [
+            (sku, t.week_start, t.horizon + 10, 5.0, 1.0, 9.0)
+            for sku in skus
+            for t in target_weeks
+        ]
+        return pd.DataFrame(rows, columns=list(PREDICTION_COLUMNS))
+
+
+def test_quantile_postprocessing_monotonicity_and_exact_fixup_counts() -> None:
+    dataset = _make_synthetic_dataset(num_weeks=64)
+    weeks = dataset.calendar["week_start"].tolist()
+    config = BacktestConfig(
+        horizon=4,
+        origins=(weeks[55],),
+        selection=SkuSelectionConfig(min_history_weeks=52, min_active_weeks=10),
+    )
+
+    result = run_backtest(dataset, config, models=(_UnfixedQuantileModel(),))
+    fc = result.forecasts
+
+    # Invariant: 0 <= p10 <= p50 <= p90 on 100% of rows.
+    assert (fc["p10"] >= 0.0).all()
+    assert (fc["p50"] >= fc["p10"]).all()
+    assert (fc["p90"] >= fc["p50"]).all()
+
+    # Crossing row on SKU_A h=2 preserves p50=15.0 and clamps p10=15.0, p90=15.0.
+    cross_row = fc.loc[(fc["stock_code"] == "SKU_A") & (fc["horizon"] == 2)].iloc[0]
+    assert float(cross_row["p50"]) == pytest.approx(15.0)
+    assert float(cross_row["p10"]) == pytest.approx(15.0)
+    assert float(cross_row["p90"]) == pytest.approx(15.0)
+
+    # Exact fix-up counts: 2 on SKU_A (steady), 1 on SKU_B (moderate), 3 total.
+    assert result.model_quantile_fixups["unfixed_quantiles"] == 3
+    summary = result.summary
+    all_row = summary.loc[summary["segment"] == "all"].iloc[0]
+    steady_row = summary.loc[summary["segment"] == "steady"].iloc[0]
+    mod_row = summary.loc[summary["segment"] == "moderate"].iloc[0]
+    assert int(all_row["quantile_fixups"]) == 3
+    assert int(steady_row["quantile_fixups"]) == 2
+    assert int(mod_row["quantile_fixups"]) == 1
+
+
+def test_harness_rejects_mismatched_horizons_and_resolves_model_presets() -> None:
+    dataset = _make_synthetic_dataset(num_weeks=64)
+    weeks = dataset.calendar["week_start"].tolist()
+    config = BacktestConfig(
+        horizon=2,
+        origins=(weeks[55],),
+        selection=SkuSelectionConfig(min_history_weeks=52, min_active_weeks=10),
+    )
+
+    with pytest.raises(ValueError, match="horizon values"):
+        run_backtest(dataset, config, models=(_BadHorizonModel(),))
+
+    assert [m.name for m in resolve_models("all", config)] == [
+        "naive",
+        "seasonal_naive",
+        "moving_average",
+        "auto_ets",
+        "auto_arima",
+        "lightgbm",
+    ]
+    assert [m.name for m in resolve_models("baselines", config)] == [
+        "naive",
+        "seasonal_naive",
+        "moving_average",
+    ]
+    assert [m.name for m in resolve_models("stats,lightgbm,auto_ets", config)] == [
+        "auto_ets",
+        "auto_arima",
+        "lightgbm",
+    ]
+    with pytest.raises(ValueError, match="Unknown model or preset"):
+        resolve_models("not_a_model", config)

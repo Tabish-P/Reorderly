@@ -6,7 +6,13 @@ import math
 
 import pytest
 
-from reorderly.backtest.metrics import bias, in_sample_naive_mae, mase, wape
+from reorderly.backtest.metrics import (
+    bias,
+    coverage_80,
+    in_sample_naive_mae,
+    mase,
+    wape,
+)
 
 
 def test_wape_hand_computed_including_zero_actual_weeks() -> None:
@@ -73,3 +79,19 @@ def test_metrics_reject_mismatched_lengths() -> None:
         bias([1.0, 2.0], [1.0])
     with pytest.raises(ValueError, match="equal length"):
         mase([1.0, 2.0], [1.0], scale=1.0)
+    with pytest.raises(ValueError, match="equal length"):
+        coverage_80([1.0, 2.0], [0.0], [2.0, 3.0])
+
+
+def test_coverage_80_hand_computed_and_nan_baselines() -> None:
+    # 4 rows: 3 covered (including exact lower & upper bounds), 1 outside -> 0.75
+    actuals = [0.0, 10.0, 20.0, 25.0]
+    p10 = [0.0, 5.0, 10.0, 10.0]
+    p90 = [5.0, 15.0, 20.0, 20.0]
+    assert coverage_80(actuals, p10, p90) == pytest.approx(0.75)
+
+    # Point-only baselines (all NaN p10/p90) return NaN cleanly
+    assert math.isnan(
+        coverage_80([10.0, 20.0], [math.nan, math.nan], [math.nan, math.nan])
+    )
+    assert math.isnan(coverage_80([], [], []))
